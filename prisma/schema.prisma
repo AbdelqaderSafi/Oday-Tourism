@@ -119,6 +119,7 @@ model HotelAddon {
   updated_at   DateTime                @updatedAt
   hotel        hotels                  @relation(fields: [hotel_id], references: [id])
   translations HotelAddonTranslation[]
+  photos       Asset[]
 
   @@index([hotel_id], map: "hotel_addons_hotel_id_fkey")
   @@map("hotel_addons")
@@ -164,25 +165,30 @@ model TripAddonTranslation {
 }
 
 model Room {
-  id                        String            @id @default(uuid()) @db.VarChar(36)
-  price                     Decimal           @db.Decimal(10, 2)
-  price_egp                 Decimal?          @db.Decimal(10, 2)
+  id                           String            @id @default(uuid()) @db.VarChar(36)
+  price                        Decimal           @db.Decimal(10, 2)
+  price_egp                    Decimal?          @db.Decimal(10, 2)
   // Not `capacity`: databases built from the migrations still have a legacy room.capacity VARCHAR column.
-  capacity                  Int?              @map("guest_capacity") @db.UnsignedTinyInt
+  capacity                     Int?              @map("guest_capacity") @db.UnsignedTinyInt
   // Occupancy limits per room; null means no limit beyond capacity, 0 forbids the category.
-  adult_capacity            Int?              @db.UnsignedTinyInt
-  child_capacity            Int?              @db.UnsignedTinyInt
-  children_under_3_capacity Int?              @db.UnsignedTinyInt
-  children_under_6_capacity Int?              @db.UnsignedTinyInt
-  children_6_to_12_capacity Int?              @db.UnsignedTinyInt
-  calendar_revision         Int               @default(0) @db.UnsignedInt
-  hotel_id                  String            @db.VarChar(36)
-  is_deleted                Boolean           @default(false)
-  created_at                DateTime          @default(now())
-  updated_at                DateTime          @updatedAt
-  hotel                     hotels            @relation(fields: [hotel_id], references: [id])
-  translations              RoomTranslation[]
-  calendar_days             RoomCalendarDay[]
+  adult_capacity               Int?              @db.UnsignedTinyInt
+  child_capacity               Int?              @db.UnsignedTinyInt
+  children_under_3_capacity    Int?              @db.UnsignedTinyInt
+  children_under_6_capacity    Int?              @db.UnsignedTinyInt
+  children_6_to_12_capacity    Int?              @db.UnsignedTinyInt
+  // Children per room unit that stay free; null means the room charges no extra-child fee.
+  free_child_count             Int?              @db.UnsignedTinyInt
+  extra_child_nightly_rate     Decimal?          @db.Decimal(10, 2)
+  extra_child_nightly_rate_egp Decimal?          @db.Decimal(10, 2)
+  calendar_revision            Int               @default(0) @db.UnsignedInt
+  hotel_id                     String            @db.VarChar(36)
+  is_deleted                   Boolean           @default(false)
+  created_at                   DateTime          @default(now())
+  updated_at                   DateTime          @updatedAt
+  hotel                        hotels            @relation(fields: [hotel_id], references: [id])
+  translations                 RoomTranslation[]
+  calendar_days                RoomCalendarDay[]
+  photos                       Asset[]
 
   @@index([hotel_id], map: "room_hotel_id_fkey")
   @@map("room")
@@ -378,6 +384,10 @@ model Asset {
   galleryId           String?             @map("gallery_id") @db.VarChar(36)
   photoGalleryId      String?             @map("photo_gallery_id") @db.VarChar(36)
   destinationImageId  String?             @map("destination_image_id") @db.VarChar(36)
+  roomId              String?             @map("room_id") @db.VarChar(36)
+  addonId             String?             @map("addon_id") @db.VarChar(36)
+  // Order within a room or upgrade gallery.
+  position            Int                 @default(0) @db.UnsignedTinyInt
   createdAt           DateTime            @default(now()) @map("created_at")
   updatedAt           DateTime            @updatedAt @map("updated_at")
   hotel               hotels?             @relation(fields: [hotelId], references: [id])
@@ -386,8 +396,12 @@ model Asset {
   gallery             gallery?            @relation(fields: [galleryId], references: [id])
   photoGallery        PhotoGallery?       @relation(fields: [photoGalleryId], references: [id])
   destinationImage    DestinationImage?   @relation(fields: [destinationImageId], references: [id])
+  room                Room?               @relation(fields: [roomId], references: [id])
+  addon               HotelAddon?         @relation(fields: [addonId], references: [id])
 
   @@index([tripId])
+  @@index([roomId])
+  @@index([addonId])
   @@index([hotelId])
   @@index([galleryId])
   @@index([offerId])
@@ -481,6 +495,8 @@ enum AssetKind {
   GALLERY_IMAGE
   PHOTO_GALLERY_IMAGE
   DESTINATION_IMAGE
+  ROOM_IMAGE
+  ADDON_IMAGE
 }
 
 enum Nationality {

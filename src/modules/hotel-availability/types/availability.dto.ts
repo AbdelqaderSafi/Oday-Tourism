@@ -67,6 +67,11 @@ export type StayQuoteResponse = {
   available_room_types: {
     room_id: string;
     capacity: number;
+    adult_capacity: number | null;
+    child_capacity: number | null;
+    children_under_3_capacity: number | null;
+    children_under_6_capacity: number | null;
+    children_6_to_12_capacity: number | null;
     max_quantity: number;
     unit_stay_total: string | null;
   }[];
@@ -75,6 +80,11 @@ export type StayQuoteResponse = {
     quantity: number;
     subtotal: string | null;
     nightly_rates: { date: string; unit_rate: string | null }[];
+    extra_children?: {
+      count: number;
+      unit_nightly_rate: string | null;
+      subtotal: string | null;
+    };
   }[];
   addons: {
     addon_id: string;
@@ -84,6 +94,7 @@ export type StayQuoteResponse = {
   }[];
   room_total: string | null;
   addons_total: string | null;
+  extra_children_total: string | null;
   total: string | null;
   quoted_at: string;
 };

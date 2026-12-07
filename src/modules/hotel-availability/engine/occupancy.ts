@@ -1,3 +1,5 @@
+import type { Cents } from './money';
+
 // Per-room occupancy limits. null means "no limit beyond the room's total capacity"; 0 forbids the category.
 export type OccupancyLimits = {
   adults: number | null;
@@ -22,50 +24,117 @@ export type Party = {
   childAges: number[] | null;
 };
 
-export type HostUnit = { capacity: number; limits: OccupancyLimits };
+// Each child above `free` in one unit costs stayRate (nightly rate x nights); a null stayRate is priced on request.
+export type ChildFee = { free: number; stayRate: Cents | null };
+
+export type HostUnit = {
+  capacity: number;
+  limits: OccupancyLimits;
+  childFee?: ChildFee | null;
+};
+
+// Per unit, in input order: children placed there and how many of them are above the allowance.
+export type PartyAssignment = {
+  children: number[];
+  charged: number[];
+  fee: Cents | null;
+};
 
 export const partyGuests = (party: Party) => party.adults + party.children;
 
 const BIG = 1_000_000;
 const cap = (limit: number | null) => (limit === null ? BIG : limit);
 
-function maxFlow(capacity: number[][], source: number, sink: number): number {
-  const size = capacity.length;
-  let flow = 0;
-  for (;;) {
-    const parent = new Array<number>(size).fill(-1);
-    parent[source] = source;
-    const queue = [source];
-    while (queue.length && parent[sink] === -1) {
-      const node = queue.shift() as number;
-      for (let next = 0; next < size; next++) {
-        if (parent[next] === -1 && capacity[node][next] > 0) {
-          parent[next] = node;
-          queue.push(next);
+// Compared in order: rooms left empty, children charged without a rate, then the fee in minor units.
+type Cost = readonly [number, number, number];
+const FREE: Cost = [0, 0, 0];
+const addCost = (a: Cost, b: Cost): Cost => [
+  a[0] + b[0],
+  a[1] + b[1],
+  a[2] + b[2],
+];
+const negate = (a: Cost): Cost => [-a[0], -a[1], -a[2]];
+const cheaper = (a: Cost, b: Cost) =>
+  a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2];
+
+class FlowNetwork {
+  private readonly to: number[] = [];
+  private readonly residual: number[] = [];
+  private readonly cost: Cost[] = [];
+  private readonly outgoing: number[][];
+
+  constructor(private readonly size: number) {
+    this.outgoing = Array.from({ length: size }, () => []);
+  }
+
+  addEdge(from: number, to: number, capacity: number, cost = FREE): number {
+    const id = this.to.length;
+    this.to.push(to, from);
+    this.residual.push(capacity, 0);
+    this.cost.push(cost, negate(cost));
+    this.outgoing[from].push(id);
+    this.outgoing[to].push(id + 1);
+    return id;
+  }
+
+  flowOn(edge: number): number {
+    return this.residual[edge ^ 1];
+  }
+
+  // Successive shortest paths: the cheapest maximum flow. The network starts acyclic, so no negative cycle exists.
+  maxFlowMinCost(source: number, sink: number): number {
+    let flow = 0;
+    for (;;) {
+      const distance = new Array<Cost | null>(this.size).fill(null);
+      const via = new Array<number>(this.size).fill(-1);
+      const queued = new Array<boolean>(this.size).fill(false);
+      distance[source] = FREE;
+      const queue = [source];
+      queued[source] = true;
+      while (queue.length) {
+        const node = queue.shift() as number;
+        queued[node] = false;
+        for (const edge of this.outgoing[node]) {
+          if (this.residual[edge] <= 0) continue;
+          const next = this.to[edge];
+          const candidate = addCost(distance[node] as Cost, this.cost[edge]);
+          const known = distance[next];
+          if (known === null || cheaper(candidate, known)) {
+            distance[next] = candidate;
+            via[next] = edge;
+            if (!queued[next]) {
+              queued[next] = true;
+              queue.push(next);
+            }
+          }
         }
       }
+      if (distance[sink] === null) return flow;
+      let push = Number.POSITIVE_INFINITY;
+      for (let node = sink; node !== source; node = this.to[via[node] ^ 1])
+        push = Math.min(push, this.residual[via[node]]);
+      for (let node = sink; node !== source; node = this.to[via[node] ^ 1]) {
+        this.residual[via[node]] -= push;
+        this.residual[via[node] ^ 1] += push;
+      }
+      flow += push;
     }
-    if (parent[sink] === -1) return flow;
-    let push = Number.POSITIVE_INFINITY;
-    for (let node = sink; node !== source; node = parent[node])
-      push = Math.min(push, capacity[parent[node]][node]);
-    for (let node = sink; node !== source; node = parent[node]) {
-      capacity[parent[node]][node] -= push;
-      capacity[node][parent[node]] += push;
-    }
-    flow += push;
   }
 }
 
-// Can these room units hold the whole party? The booking needs an adult and every room needs a guest; a room may
-// hold children only, so a lone adult can book a second room for the children. A max-flow over each room's limits,
-// where the age bands are separate: ages 0-2 <= under3, ages 3-5 <= under6, ages 6-12 <= age6to12,
-// all children <= children, adults <= adults, everyone <= capacity.
-export function canHost(units: HostUnit[], party: Party): boolean {
+// Places the party in these room units, or returns null if they cannot hold it. The booking needs an adult and every
+// room needs a guest; a room may hold children only, so a lone adult can book a second room for the children.
+// Age bands are separate: ages 0-2 <= under3, ages 3-5 <= under6, ages 6-12 <= age6to12, all children <= children,
+// adults <= adults, everyone <= capacity. Among valid placements it picks the cheapest in extra-child fees,
+// preferring placements whose fees are all priced.
+export function assignParty(
+  units: HostUnit[],
+  party: Party,
+): PartyAssignment | null {
   const rooms = units.length;
-  if (rooms < 1 || party.adults < 1 || partyGuests(party) < rooms) return false;
+  if (rooms < 1 || party.adults < 1 || partyGuests(party) < rooms) return null;
   if (units.some((unit) => unit.capacity < 1 || cap(unit.limits.adults) < 1))
-    return false;
+    return null;
 
   const ages = party.childAges;
   const demand = [
@@ -80,34 +149,70 @@ export function canHost(units: HostUnit[], party: Party): boolean {
   // Nodes: 0 source, 1 sink, 2..6 guest groups, then per room: total, adults, children, under6, under3, 6-12.
   const SOURCE = 0;
   const SINK = 1;
-  const size = 7 + rooms * 6;
-  const graph = Array.from({ length: size }, () =>
-    new Array<number>(size).fill(0),
-  );
-  demand.forEach((count, group) => (graph[SOURCE][2 + group] = count));
+  const network = new FlowNetwork(7 + rooms * 6);
+  demand.forEach((count, group) => network.addEdge(SOURCE, 2 + group, count));
+  const occupied: number[] = [];
+  const childEdges: { free: number; charged: number | null }[] = [];
   units.forEach((unit, index) => {
     const [total, adults, children, under6, under3, sixToTwelve] = Array.from(
       { length: 6 },
       (_, k) => 7 + index * 6 + k,
     );
-    const { limits } = unit;
-    graph[total][SINK] = 1;
-    graph[adults][total] = cap(limits.adults);
-    graph[children][total] = cap(limits.children);
-    graph[under6][children] = cap(limits.under6);
-    graph[under3][children] = cap(limits.under3);
-    graph[sixToTwelve][children] = cap(limits.age6to12);
-    graph[2][adults] = BIG;
-    graph[3][under3] = BIG;
-    graph[4][under6] = BIG;
-    graph[5][sixToTwelve] = BIG;
-    graph[6][children] = BIG;
+    const { limits, childFee } = unit;
+    // The first guest in each room earns a reward, so the cheapest maximum flow leaves no room empty if it can.
+    occupied.push(network.addEdge(total, SINK, 1, [-1, 0, 0]));
+    if (unit.capacity > 1) network.addEdge(total, SINK, unit.capacity - 1);
+    network.addEdge(adults, total, cap(limits.adults));
+    const childLimit = cap(limits.children);
+    if (childFee) {
+      const free = Math.min(childFee.free, childLimit);
+      childEdges.push({
+        free: network.addEdge(children, total, free),
+        charged: network.addEdge(
+          children,
+          total,
+          childLimit - free,
+          childFee.stayRate === null ? [0, 1, 0] : [0, 0, childFee.stayRate],
+        ),
+      });
+    } else {
+      childEdges.push({
+        free: network.addEdge(children, total, childLimit),
+        charged: null,
+      });
+    }
+    network.addEdge(under6, children, cap(limits.under6));
+    network.addEdge(under3, children, cap(limits.under3));
+    network.addEdge(sixToTwelve, children, cap(limits.age6to12));
+    network.addEdge(2, adults, BIG);
+    network.addEdge(3, under3, BIG);
+    network.addEdge(4, under6, BIG);
+    network.addEdge(5, sixToTwelve, BIG);
+    network.addEdge(6, children, BIG);
   });
-  // First put one guest in each room. Augmenting paths never pass through the sink, so raising each room to its
-  // full capacity afterwards keeps every room occupied while the second pass places everyone else.
-  if (maxFlow(graph, SOURCE, SINK) !== rooms) return false;
-  units.forEach(
-    (unit, index) => (graph[7 + index * 6][SINK] = unit.capacity - 1),
+
+  if (network.maxFlowMinCost(SOURCE, SINK) !== needed) return null;
+  if (occupied.some((edge) => network.flowOn(edge) !== 1)) return null;
+
+  const charged = childEdges.map((edge) =>
+    edge.charged === null ? 0 : network.flowOn(edge.charged),
   );
-  return maxFlow(graph, SOURCE, SINK) === needed - rooms;
+  const children = childEdges.map(
+    (edge, index) => network.flowOn(edge.free) + charged[index],
+  );
+  let fee: Cents | null = 0;
+  for (const [index, unit] of units.entries()) {
+    if (!charged[index]) continue;
+    const stayRate = unit.childFee?.stayRate ?? null;
+    if (stayRate === null) {
+      fee = null;
+      break;
+    }
+    fee += charged[index] * stayRate;
+  }
+  return { children, charged, fee };
+}
+
+export function canHost(units: HostUnit[], party: Party): boolean {
+  return assignParty(units, party) !== null;
 }

@@ -1,6 +1,6 @@
 import { Cents, parseAmount } from './money';
-import type { OccupancyLimits, Party } from './occupancy';
-import type { RoomPick } from './room-allocation';
+import type { ChildFee, OccupancyLimits, Party } from './occupancy';
+import type { AssignedUnit, RoomPick } from './room-allocation';
 
 export type Currency = 'USD' | 'EGP';
 export type VisitorCategory = 'egyptian-resident' | 'other';
@@ -13,15 +13,21 @@ export const VISITOR_CURRENCY: Record<VisitorCategory, Currency> = {
 
 export type CalendarNight = { availableUnits: number; overrides: Rates };
 
+// free is null when the room has no extra-child policy; a rate of 0 is a priced, free extra child.
+export type ChildFeePolicy = { free: number | null; nightlyRates: Rates };
+
 export type RoomTypeStock = {
   roomId: string;
   capacity: number;
   limits: OccupancyLimits;
   baseRates: Rates;
+  childFee?: ChildFeePolicy;
   nights: ReadonlyMap<string, CalendarNight>;
 };
 
 export type NightlyRate = { date: string; unitRate: Cents | null };
+
+export type RoomChildFee = ChildFee & { nightlyRate: Cents | null };
 
 export type RoomStayTerms = {
   roomId: string;
@@ -30,6 +36,7 @@ export type RoomStayTerms = {
   maxQuantity: number;
   unitStayTotal: Cents | null;
   nightlyRates: NightlyRate[];
+  childFee?: RoomChildFee | null;
 };
 
 export type UpgradeSelection = {
@@ -38,11 +45,22 @@ export type UpgradeSelection = {
   unitRate: Cents | null;
 };
 
+export type ExtraChildren = {
+  count: number;
+  unitNightlyRate: Cents | null;
+  subtotal: Cents | null;
+};
+
 export type PricedStay = {
-  rooms: (RoomPick & { subtotal: Cents | null; nightlyRates: NightlyRate[] })[];
+  rooms: (RoomPick & {
+    subtotal: Cents | null;
+    nightlyRates: NightlyRate[];
+    extraChildren: ExtraChildren | null;
+  })[];
   addons: (UpgradeSelection & { subtotal: Cents | null })[];
   roomTotal: Cents | null;
   addonsTotal: Cents | null;
+  extraChildrenTotal: Cents | null;
   total: Cents | null;
 };
 
@@ -59,6 +77,20 @@ function sumOrNull(values: (Cents | null)[]): Cents | null {
     total += value;
   }
   return total;
+}
+
+function roomChildFee(
+  policy: ChildFeePolicy | undefined,
+  nightCount: number,
+  currency: Currency,
+): RoomChildFee | null {
+  if (!policy || policy.free === null) return null;
+  const nightlyRate = policy.nightlyRates[currency];
+  return {
+    free: policy.free,
+    nightlyRate,
+    stayRate: nightlyRate === null ? null : nightlyRate * nightCount,
+  };
 }
 
 export function roomStayTerms(
@@ -89,14 +121,36 @@ export function roomStayTerms(
         : 0,
     unitStayTotal: sumOrNull(nightlyRates.map((night) => night.unitRate)),
     nightlyRates,
+    childFee: roomChildFee(room.childFee, nights.length, currency),
   };
 }
 
+function extraChildrenFor(
+  roomId: string,
+  roomTerms: RoomStayTerms,
+  units: AssignedUnit[],
+  nightCount: number,
+): ExtraChildren | null {
+  const count = units
+    .filter((unit) => unit.roomId === roomId)
+    .reduce((sum, unit) => sum + unit.charged, 0);
+  if (!count) return null;
+  const unitNightlyRate = roomTerms.childFee?.nightlyRate ?? null;
+  return {
+    count,
+    unitNightlyRate,
+    subtotal:
+      unitNightlyRate === null ? null : unitNightlyRate * count * nightCount,
+  };
+}
+
+// units is the child placement for these rooms; children above a unit's allowance are charged per night.
 export function priceStay(
   rooms: RoomPick[],
   terms: RoomStayTerms[],
   upgrades: UpgradeSelection[],
   nightCount: number,
+  units: AssignedUnit[] = [],
 ): PricedStay {
   const termsById = new Map(
     terms.map((roomTerms) => [roomTerms.roomId, roomTerms]),
@@ -112,6 +166,7 @@ export function priceStay(
           ? null
           : roomTerms.unitStayTotal * quantity,
       nightlyRates: roomTerms.nightlyRates,
+      extraChildren: extraChildrenFor(roomId, roomTerms, units, nightCount),
     };
   });
   const addonLines = upgrades.map((upgrade) => ({
@@ -123,14 +178,17 @@ export function priceStay(
   }));
   const roomTotal = sumOrNull(roomLines.map((line) => line.subtotal));
   const addonsTotal = sumOrNull(addonLines.map((line) => line.subtotal));
+  const extraChildrenTotal = sumOrNull(
+    roomLines.map((line) =>
+      line.extraChildren ? line.extraChildren.subtotal : 0,
+    ),
+  );
   return {
     rooms: roomLines,
     addons: addonLines,
     roomTotal,
     addonsTotal,
-    total:
-      roomTotal === null || addonsTotal === null
-        ? null
-        : roomTotal + addonsTotal,
+    extraChildrenTotal,
+    total: sumOrNull([roomTotal, addonsTotal, extraChildrenTotal]),
   };
 }

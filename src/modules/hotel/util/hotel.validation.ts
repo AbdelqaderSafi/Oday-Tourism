@@ -9,9 +9,11 @@ import {
 } from 'src/modules/utils/price.util';
 import {
   capacityField,
+  childFeeFields,
   occupancyIssues,
   occupancyLimitFields,
 } from 'src/modules/utils/capacity.util';
+import { MAX_OPTION_PHOTOS } from './option-photos';
 
 // Zod v4 uuid() is overly strict with version/variant bits.
 // Also trim whitespace/newlines that multipart/form-data can append to field values.
@@ -47,13 +49,39 @@ const roomTranslationsSchema = z
   .min(1)
   .max(2);
 
+// Desired gallery of a room type or upgrade: omitted keeps it, [] clears it, a list replaces order and membership.
+const photoOrderField = z
+  .array(
+    z.union(
+      [
+        z.strictObject({ asset_id: uuidLike.toLowerCase() }),
+        z.strictObject({ upload_field: z.string().trim().min(1) }),
+      ],
+      'كل عنصر في photo_order يحمل asset_id أو upload_field فقط',
+    ),
+  )
+  .max(MAX_OPTION_PHOTOS, `لا يزيد المعرض عن ${MAX_OPTION_PHOTOS} صور`)
+  .superRefine((refs, ctx) => {
+    const assetIds = refs.flatMap((ref) =>
+      'asset_id' in ref ? [ref.asset_id] : [],
+    );
+    if (new Set(assetIds).size !== assetIds.length)
+      ctx.addIssue({
+        code: 'custom',
+        message: 'لا يجوز تكرار الصورة نفسها في المعرض',
+      });
+  })
+  .optional();
+
 const roomInputSchema = z
   .object({
     price: priceField,
     price_egp: priceField,
     capacity: capacityField.optional(),
     ...occupancyLimitFields,
+    ...childFeeFields,
     translations: roomTranslationsSchema,
+    photo_order: photoOrderField,
   })
   .superRefine((room, ctx) => {
     for (const issue of occupancyIssues(room))
@@ -72,7 +100,9 @@ const roomUpdateRowSchema = z.object({
   price_egp: nullablePriceField.optional(),
   capacity: capacityField.optional(),
   ...occupancyLimitFields,
+  ...childFeeFields,
   translations: roomTranslationsSchema.optional(),
+  photo_order: photoOrderField,
 });
 
 const addonTranslationsSchema = z
@@ -90,6 +120,7 @@ const addonInputSchema = z.object({
   price: priceField,
   price_egp: priceField,
   translations: addonTranslationsSchema,
+  photo_order: photoOrderField,
 });
 
 // by_id rows: a row with an id edits that add-on; a row without one creates an add-on.
@@ -98,6 +129,7 @@ const addonUpdateRowSchema = z.object({
   price: priceField.optional(),
   price_egp: nullablePriceField.optional(),
   translations: addonTranslationsSchema.optional(),
+  photo_order: photoOrderField,
 });
 
 // rooms and addons also arrive as JSON strings in multipart/form-data

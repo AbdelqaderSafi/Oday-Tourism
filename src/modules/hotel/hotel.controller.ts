@@ -40,7 +40,9 @@ import type {
   UpdateHotelRequest,
 } from './types/hotel.dto';
 import { FileCleanupInterceptor } from '../file/cleanup-file.interceptor';
-import { FileFieldsInterceptor } from '@nestjs/platform-express';
+import { AnyFilesInterceptor } from '@nestjs/platform-express';
+import { MAX_OPTION_PHOTO_BYTES } from '../file/image-type';
+import { MAX_HOTEL_UPLOADS } from './util/option-photos';
 import { ZodValidationPipe } from 'src/pipes/zod.validation.pipe';
 import {
   hotelPaginationSchema,
@@ -56,6 +58,13 @@ import {
 } from './swagger/hotel.swagger';
 import type { HotelQuery } from './types/hotel.types';
 
+// Room and upgrade photo fields are named per row and position, so any field is accepted here and the service
+// checks names, counts and the 2 MB limit of hotel images.
+const hotelUploads = () =>
+  AnyFilesInterceptor({
+    limits: { fileSize: MAX_OPTION_PHOTO_BYTES, files: MAX_HOTEL_UPLOADS },
+  });
+
 @ApiTags('Hotels')
 @ApiBearerAuth()
 @Controller('hotel')
@@ -66,22 +75,13 @@ export class HotelController {
   ) {}
 
   @Post()
-  @UseInterceptors(
-    FileFieldsInterceptor([
-      { name: 'mainImages', maxCount: 5 },
-      { name: 'subImages', maxCount: 10 },
-    ]),
-    FileCleanupInterceptor,
-  )
+  @UseInterceptors(hotelUploads(), FileCleanupInterceptor)
+  @UseFilters(AvailabilityExceptionFilter)
   @CreateHotelSwagger()
   create(
     @Body(new ZodValidationPipe(hotelValidationSchema))
     createHotelDto: CreateHotelDto,
-    @UploadedFiles()
-    files: {
-      mainImages?: Express.Multer.File[];
-      subImages?: Express.Multer.File[];
-    },
+    @UploadedFiles() files: Express.Multer.File[],
   ): Promise<HotelResponseDTO> {
     return this.hotelService.create(createHotelDto, files);
   }
@@ -140,24 +140,14 @@ export class HotelController {
   }
 
   @Patch(':id')
-  @UseInterceptors(
-    FileFieldsInterceptor([
-      { name: 'mainImages', maxCount: 5 },
-      { name: 'subImages', maxCount: 10 },
-    ]),
-    FileCleanupInterceptor,
-  )
+  @UseInterceptors(hotelUploads(), FileCleanupInterceptor)
   @UseFilters(AvailabilityExceptionFilter)
   @UpdateHotelSwagger()
   update(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(updateHotelValidationSchema))
     updatePayload: UpdateHotelRequest,
-    @UploadedFiles()
-    files?: {
-      mainImages?: Express.Multer.File[];
-      subImages?: Express.Multer.File[];
-    },
+    @UploadedFiles() files?: Express.Multer.File[],
   ): Promise<HotelResponseDTO> {
     return this.hotelService.update(id, updatePayload, files);
   }

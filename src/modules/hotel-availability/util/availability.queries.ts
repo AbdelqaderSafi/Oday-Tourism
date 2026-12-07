@@ -18,6 +18,9 @@ export type StockRoom = {
   children_under_3_capacity: number | null;
   children_under_6_capacity: number | null;
   children_6_to_12_capacity: number | null;
+  free_child_count: number | null;
+  extra_child_nightly_rate: Prisma.Decimal | null;
+  extra_child_nightly_rate_egp: Prisma.Decimal | null;
   price: Prisma.Decimal;
   price_egp: Prisma.Decimal | null;
 };
@@ -30,6 +33,9 @@ export const STOCK_ROOM_SELECT = {
   children_under_3_capacity: true,
   children_under_6_capacity: true,
   children_6_to_12_capacity: true,
+  free_child_count: true,
+  extra_child_nightly_rate: true,
+  extra_child_nightly_rate_egp: true,
   price: true,
   price_egp: true,
 } satisfies Prisma.RoomSelect;
@@ -91,6 +97,10 @@ export function baseRates(room: Pick<StockRoom, 'price' | 'price_egp'>): Rates {
   };
 }
 
+// Unlike a base tariff, an extra-child rate of 0.00 is a real price: the extra child stays free.
+const childRate = (amount: Prisma.Decimal | null) =>
+  amount === null ? null : parseAmount(amount.toFixed(2));
+
 export function toRoomStock(
   room: StockRoom,
   nights: RoomNights,
@@ -106,6 +116,13 @@ export function toRoomStock(
       age6to12: room.children_6_to_12_capacity,
     },
     baseRates: baseRates(room),
+    childFee: {
+      free: room.free_child_count,
+      nightlyRates: {
+        USD: childRate(room.extra_child_nightly_rate),
+        EGP: childRate(room.extra_child_nightly_rate_egp),
+      },
+    },
     nights: nights.get(room.id) ?? new Map(),
   };
 }

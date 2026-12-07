@@ -4,10 +4,12 @@ import { DatabaseService } from '../database/database.service';
 import { HOTEL_CATALOG_INCLUDE } from '../hotel/util/hotel-catalog';
 import { Cents, formatAmountOrNull, parseAmount } from './engine/money';
 import {
+  assignSelection,
   chooseAllocation,
   compareIds,
-  isSelectionFeasible,
+  isSelectionInStock,
   RoomPick,
+  SelectionAssignment,
 } from './engine/room-allocation';
 import { stayNights } from './engine/stay-dates';
 import { nightOffers } from './engine/stay-calendar';
@@ -30,7 +32,11 @@ import type {
   StaySearchQuery,
   StaySearchResponse,
 } from './types/availability.dto';
-import { notFound, stayUnavailable } from './util/availability.errors';
+import {
+  notFound,
+  roomCapacityExceeded,
+  stayUnavailable,
+} from './util/availability.errors';
 import {
   ELIGIBLE_ROOM_WHERE,
   loadRoomNights,
@@ -93,22 +99,29 @@ function availableTerms(
     .sort((a, b) => compareIds(a.roomId, b.roomId));
 }
 
+type PlacedRooms = { rooms: RoomPick[]; placement: SelectionAssignment };
+
+// The client's exact mix is kept even when another one is cheaper; only the children's placement is optimised.
 function exactRooms(
   selection: NonNullable<StayQuoteBody['rooms']>,
   terms: RoomStayTerms[],
   party: Party,
-): RoomPick[] {
+): PlacedRooms {
   const rooms = selection
     .map(({ room_id, quantity }) => ({ roomId: room_id, quantity }))
     .sort((a, b) => compareIds(a.roomId, b.roomId));
-  if (!isSelectionFeasible(rooms, terms, party)) throw stayUnavailable('rooms');
-  return rooms;
+  if (!isSelectionInStock(rooms, terms)) throw stayUnavailable('rooms');
+  const placement = assignSelection(rooms, terms, party);
+  if (!placement) throw roomCapacityExceeded();
+  return { rooms, placement };
 }
 
-function recommendedRooms(terms: RoomStayTerms[], party: Party): RoomPick[] {
+function recommendedRooms(terms: RoomStayTerms[], party: Party): PlacedRooms {
   const allocation = chooseAllocation(terms, party);
-  if (!allocation) throw stayUnavailable();
-  return allocation.rooms;
+  const placement =
+    allocation && assignSelection(allocation.rooms, terms, party);
+  if (!allocation || !placement) throw stayUnavailable();
+  return { rooms: allocation.rooms, placement };
 }
 
 function selectedUpgrades(
@@ -225,7 +238,7 @@ export class HotelAvailabilityService {
       body.check_out,
     );
     const terms = availableTerms(hotel.rooms, roomNights, stay);
-    const rooms = body.rooms
+    const { rooms, placement } = body.rooms
       ? exactRooms(body.rooms, terms, stay.party)
       : recommendedRooms(terms, stay.party);
     const priced = priceStay(
@@ -233,6 +246,7 @@ export class HotelAvailabilityService {
       terms,
       selectedUpgrades(body.addons ?? [], hotel.addons, stay.currency),
       stay.nights.length,
+      placement.units,
     );
 
     return {
@@ -249,6 +263,11 @@ export class HotelAvailabilityService {
       available_room_types: terms.map((type) => ({
         room_id: type.roomId,
         capacity: type.capacity,
+        adult_capacity: type.limits.adults,
+        child_capacity: type.limits.children,
+        children_under_3_capacity: type.limits.under3,
+        children_under_6_capacity: type.limits.under6,
+        children_6_to_12_capacity: type.limits.age6to12,
         max_quantity: type.maxQuantity,
         unit_stay_total: formatAmountOrNull(type.unitStayTotal),
       })),
@@ -260,6 +279,15 @@ export class HotelAvailabilityService {
           date: rate.date,
           unit_rate: formatAmountOrNull(rate.unitRate),
         })),
+        ...(line.extraChildren && {
+          extra_children: {
+            count: line.extraChildren.count,
+            unit_nightly_rate: formatAmountOrNull(
+              line.extraChildren.unitNightlyRate,
+            ),
+            subtotal: formatAmountOrNull(line.extraChildren.subtotal),
+          },
+        }),
       })),
       addons: priced.addons.map((line) => ({
         addon_id: line.addonId,
@@ -269,6 +297,7 @@ export class HotelAvailabilityService {
       })),
       room_total: formatAmountOrNull(priced.roomTotal),
       addons_total: formatAmountOrNull(priced.addonsTotal),
+      extra_children_total: formatAmountOrNull(priced.extraChildrenTotal),
       total: formatAmountOrNull(priced.total),
       quoted_at: new Date().toISOString(),
     };

@@ -1,6 +1,7 @@
 import type { Cents } from './money';
 import {
-  canHost,
+  assignParty,
+  ChildFee,
   HostUnit,
   OccupancyLimits,
   Party,
@@ -13,13 +14,28 @@ export type AllocationCandidate = {
   maxQuantity: number;
   unitStayTotal: Cents | null;
   limits: OccupancyLimits;
+  childFee?: ChildFee | null;
 };
 
 export type RoomPick = { roomId: string; quantity: number };
 
+// total covers the room nights and the extra-child fees; null when either is on request.
 export type Allocation = { rooms: RoomPick[]; total: Cents | null };
 
+// One physical room of a selection and the children placed in it.
+export type AssignedUnit = {
+  roomId: string;
+  children: number;
+  charged: number;
+};
+
+export type SelectionAssignment = {
+  units: AssignedUnit[];
+  childFee: Cents | null;
+};
+
 type Plan = { rooms: RoomPick[]; count: number; cost: Cents };
+type PickedUnit = HostUnit & { roomId: string };
 
 export function compareIds(a: string, b: string): number {
   if (a === b) return 0;
@@ -37,18 +53,22 @@ export function compareRoomPicks(a: RoomPick[], b: RoomPick[]): number {
   return a.length - b.length;
 }
 
-const unitsOf = (type: AllocationCandidate, quantity: number): HostUnit[] =>
+const unitsOf = (type: AllocationCandidate, quantity: number): PickedUnit[] =>
   Array.from({ length: quantity }, () => ({
+    roomId: type.roomId,
     capacity: type.capacity,
     limits: type.limits,
+    childFee: type.childFee ?? null,
   }));
 
 // Depth-first over types in room_id order, with q units of each. Ranking: cost (0 for the on-request pass),
 // then fewer rooms, then the stable room order. Every room needs a guest, so a plan has at most one room per guest.
+// The priced pass adds the cheapest extra-child fees for the units and skips plans whose fees are on request.
 function bestPlan(
   candidates: AllocationCandidate[],
   party: Party,
   unitCost: (type: AllocationCandidate) => Cents,
+  withChildFees: boolean,
 ): Plan | null {
   const types = candidates
     .filter((candidate) => candidate.capacity > 0 && candidate.maxQuantity > 0)
@@ -56,7 +76,7 @@ function bestPlan(
   const maxRooms = partyGuests(party);
   let best: Plan | null = null;
   const picks: RoomPick[] = [];
-  const units: HostUnit[] = [];
+  const units: PickedUnit[] = [];
   const isBetter = (plan: Plan) =>
     !best || plan.cost !== best.cost
       ? !best || plan.cost < best.cost
@@ -73,7 +93,15 @@ function bestPlan(
     if (index === types.length) {
       if (count < 1 || room < partyGuests(party)) return;
       const plan = { rooms: [...picks], count, cost };
-      if (isBetter(plan) && canHost(units, party)) best = plan;
+      if (!isBetter(plan)) return;
+      const assignment = assignParty(units, party);
+      if (!assignment) return;
+      if (withChildFees) {
+        if (assignment.fee === null) return;
+        plan.cost += assignment.fee;
+        if (!isBetter(plan)) return;
+      }
+      best = plan;
       return;
     }
     const type = types[index];
@@ -107,10 +135,55 @@ export function chooseAllocation(
     candidates.filter((candidate) => candidate.unitStayTotal !== null),
     party,
     (candidate) => candidate.unitStayTotal ?? 0,
+    true,
   );
   if (priced) return { rooms: priced.rooms, total: priced.cost };
-  const onRequest = bestPlan(candidates, party, () => 0);
+  const onRequest = bestPlan(candidates, party, () => 0, false);
   return onRequest ? { rooms: onRequest.rooms, total: null } : null;
+}
+
+// Stock check for an exact selection: every type is offered and has enough units for the stay.
+export function isSelectionInStock(
+  rooms: RoomPick[],
+  candidates: AllocationCandidate[],
+): boolean {
+  const candidatesById = new Map(
+    candidates.map((candidate) => [candidate.roomId, candidate]),
+  );
+  return rooms.every(({ roomId, quantity }) => {
+    const candidate = candidatesById.get(roomId);
+    return (
+      candidate !== undefined &&
+      candidate.capacity >= 1 &&
+      quantity >= 1 &&
+      quantity <= candidate.maxQuantity
+    );
+  });
+}
+
+// The cheapest placement of the party in exactly these units, or null when they are out of stock or cannot hold it.
+export function assignSelection(
+  rooms: RoomPick[],
+  candidates: AllocationCandidate[],
+  party: Party,
+): SelectionAssignment | null {
+  if (!isSelectionInStock(rooms, candidates)) return null;
+  const candidatesById = new Map(
+    candidates.map((candidate) => [candidate.roomId, candidate]),
+  );
+  const units = rooms.flatMap(({ roomId, quantity }) =>
+    unitsOf(candidatesById.get(roomId) as AllocationCandidate, quantity),
+  );
+  const assignment = assignParty(units, party);
+  if (!assignment) return null;
+  return {
+    units: units.map((unit, index) => ({
+      roomId: unit.roomId,
+      children: assignment.children[index],
+      charged: assignment.charged[index],
+    })),
+    childFee: assignment.fee,
+  };
 }
 
 export function isSelectionFeasible(
@@ -118,20 +191,5 @@ export function isSelectionFeasible(
   candidates: AllocationCandidate[],
   party: Party,
 ): boolean {
-  const candidatesById = new Map(
-    candidates.map((candidate) => [candidate.roomId, candidate]),
-  );
-  const units: HostUnit[] = [];
-  for (const { roomId, quantity } of rooms) {
-    const candidate = candidatesById.get(roomId);
-    if (
-      !candidate ||
-      candidate.capacity < 1 ||
-      quantity < 1 ||
-      quantity > candidate.maxQuantity
-    )
-      return false;
-    units.push(...unitsOf(candidate, quantity));
-  }
-  return canHost(units, party);
+  return assignSelection(rooms, candidates, party) !== null;
 }

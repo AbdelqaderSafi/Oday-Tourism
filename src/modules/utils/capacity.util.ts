@@ -1,5 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { z } from 'zod';
+import { Prisma } from 'generated/prisma/client';
+import { nullablePriceField } from './price.util';
 
 export const MAX_ROOM_CAPACITY = 50;
 
@@ -80,17 +82,38 @@ export const occupancyLimitFields = {
   ).optional(),
 };
 
+// Extra-child policy per room: free_child_count children per unit stay free, each one above it pays the nightly
+// rate of the visitor's tariff. A null allowance means no policy, so a legacy room keeps its pricing.
+export const childFeeFields = {
+  free_child_count: boundedIntField(
+    0,
+    `عدد الأطفال المجانيين عدد صحيح من 0 إلى ${MAX_ROOM_CAPACITY}`,
+  ).optional(),
+  extra_child_nightly_rate: nullablePriceField.optional(),
+  extra_child_nightly_rate_egp: nullablePriceField.optional(),
+};
+
+export type ChildFeeField = keyof typeof childFeeFields;
+
 export type OccupancyValues = Partial<
   Record<'capacity' | OccupancyField, number | null>
->;
+> & {
+  free_child_count?: number | null;
+  extra_child_nightly_rate?: Prisma.Decimal | null;
+  extra_child_nightly_rate_egp?: Prisma.Decimal | null;
+};
 
-// Checks the stored values merged with the request: adult and child limits <= capacity, age bands <= child limit.
-export function occupancyIssues(
-  values: OccupancyValues,
-): { field: OccupancyField; message: string }[] {
+type OccupancyIssue = {
+  field: OccupancyField | ChildFeeField;
+  message: string;
+};
+
+// Checks the stored values merged with the request: adult and child limits <= capacity, age bands and the free
+// child allowance <= child limit (or capacity), and extra-child rates only on a room with an allowance.
+export function occupancyIssues(values: OccupancyValues): OccupancyIssue[] {
   const capacity = values.capacity ?? null;
   const children = values.child_capacity ?? null;
-  const issues: { field: OccupancyField; message: string }[] = [];
+  const issues: OccupancyIssue[] = [];
   const over = (value: number | null | undefined, limit: number | null) =>
     value !== null && value !== undefined && limit !== null && value > limit;
   if (over(values.adult_capacity, capacity))
@@ -115,6 +138,24 @@ export function occupancyIssues(
         message: 'حد الفئة العمرية لا يتجاوز حد الأطفال ولا سعة الغرفة',
       });
   }
+  if (over(values.free_child_count, bandLimit))
+    issues.push({
+      field: 'free_child_count',
+      message:
+        'عدد الأطفال المجانيين لا يتجاوز حد الأطفال، ولا سعة الغرفة إن لم يُحدد حد للأطفال',
+    });
+  if (values.free_child_count === null || values.free_child_count === undefined)
+    for (const field of [
+      'extra_child_nightly_rate',
+      'extra_child_nightly_rate_egp',
+    ] as const) {
+      if (values[field] !== null && values[field] !== undefined)
+        issues.push({
+          field,
+          message:
+            'حدد free_child_count (عدد الأطفال المجانيين) قبل تسعير الطفل الإضافي',
+        });
+    }
   return issues;
 }
 
@@ -122,7 +163,9 @@ export function assertOccupancy(values: OccupancyValues, fieldPrefix = '') {
   const issues = occupancyIssues(values);
   if (issues.length) {
     throw new BadRequestException({
-      message: 'بيانات الطلب غير صالحة',
+      code: 'INVALID_INPUT',
+      message: issues[0].message,
+      field: `${fieldPrefix}${issues[0].field}`,
       errors: issues.map((issue) => ({
         field: `${fieldPrefix}${issue.field}`,
         message: issue.message,

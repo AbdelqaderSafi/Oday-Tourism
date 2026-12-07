@@ -281,14 +281,52 @@ export const StayQuoteSwagger = () =>
     }),
     ApiResponse({
       status: 200,
-      description: 'التسعير الحالي؛ الأسعار والمخزون قد تتغير قبل الإرسال',
+      description:
+        'التسعير الحالي؛ الأسعار والمخزون قد تتغير قبل الإرسال. available_room_types يحمل حدود الإشغال (null بلا حد). unit_stay_total وnightly_rates أسعار الغرفة الأساسية فقط. rooms[].extra_children يظهر لنوع غرفة فيه أطفال فوق العدد المجاني (count مجموع وحدات النوع). total = room_total + addons_total + extra_children_total، وextra_children_total = "0.00" بلا رسوم، وnull مع total=null وON_REQUEST إذا كان طفل مُحاسَب بلا سعر في عملة الزائر',
+      schema: {
+        example: {
+          currency: 'USD',
+          nights: 3,
+          pricing_status: 'PRICED',
+          available_room_types: [
+            {
+              room_id: ROOM_ID,
+              capacity: 4,
+              adult_capacity: 2,
+              child_capacity: 2,
+              children_under_3_capacity: 1,
+              children_under_6_capacity: 2,
+              children_6_to_12_capacity: 2,
+              max_quantity: 4,
+              unit_stay_total: '450.00',
+            },
+          ],
+          rooms: [
+            {
+              room_id: ROOM_ID,
+              quantity: 1,
+              subtotal: '450.00',
+              nightly_rates: [{ date: '2026-12-20', unit_rate: '150.00' }],
+              extra_children: {
+                count: 1,
+                unit_nightly_rate: '15.00',
+                subtotal: '45.00',
+              },
+            },
+          ],
+          room_total: '450.00',
+          addons_total: '60.00',
+          extra_children_total: '45.00',
+          total: '555.00',
+        },
+      },
     }),
     ApiResponse({ status: 400, description: `INVALID_INPUT. ${ERROR_SHAPE}` }),
     ApiResponse({ status: 404, description: 'NOT_FOUND: الفندق غير موجود' }),
     ApiResponse({
       status: 409,
       description:
-        'STAY_UNAVAILABLE: لا يوجد توزيع يغطي الضيوف أو الاختيار لم يعد متاحًا',
+        'STAY_UNAVAILABLE: لا يوجد توزيع يغطي الضيوف أو الاختيار المحدد غير متاح في التواريخ (ليلة مغلقة أو نوع غير معروض). ROOM_CAPACITY_EXCEEDED: الغرف المختارة متاحة لكنها لا تتسع للضيوف وأعمار الأطفال بأي توزيع',
     }),
   );
 
