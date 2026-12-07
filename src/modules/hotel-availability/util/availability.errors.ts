@@ -20,6 +20,15 @@ export function stayUnavailable(field?: 'rooms' | 'addons') {
   });
 }
 
+export function roomCapacityExceeded() {
+  return new ConflictException({
+    code: 'ROOM_CAPACITY_EXCEEDED',
+    message:
+      'الغرف المختارة لا تتسع لعدد الضيوف وأعمار الأطفال؛ اختر غرفًا أخرى أو زد عددها',
+    field: 'rooms',
+  });
+}
+
 export function calendarConflict() {
   return new ConflictException({
     code: 'CALENDAR_CONFLICT',

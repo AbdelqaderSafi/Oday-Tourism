@@ -8,6 +8,26 @@ import {
   ApiQuery,
 } from '@nestjs/swagger';
 
+const CHILD_FEE_DOC =
+  'free_child_count: عدد الأطفال المجانيين لكل وحدة (0 حتى حد الأطفال أو السعة، null يلغي السياسة ومعها السعران). extra_child_nightly_rate وextra_child_nightly_rate_egp: سعر الطفل الزائد لكل ليلة بالدولار والجنيه (نص عشري بحد أقصى منزلتين، "0.00" مجاني، null يلغي ذلك السعر، ولا يُقبل بدون free_child_count).';
+
+const PHOTO_ORDER_DOC =
+  'photo_order (اختياري): معرض الصور المرتب؛ كل عنصر {"asset_id"} لإبقاء صورة موجودة لنفس الغرفة/الترقية أو {"upload_field"} لملف مرفوع. غيابه يُبقي المعرض، [] يفرغه، والقائمة تستبدل الترتيب والعضوية. حتى 10 صور.';
+
+const OPTION_PHOTO_FIELDS_DOC = {
+  'roomPhotos[0][0]': {
+    type: 'string',
+    format: 'binary',
+    description:
+      'صورة غرفة: roomPhotos[row][position] حيث row فهرس الصف في rooms وposition فهرسه في photo_order، ويجب ذكره مرة واحدة في photo_order لذلك الصف. JPEG أو PNG أو WebP حتى 5 ميغابايت',
+  },
+  'addonPhotos[0][0]': {
+    type: 'string',
+    format: 'binary',
+    description: 'صورة ترقية: addonPhotos[row][position] بنفس قواعد roomPhotos',
+  },
+};
+
 export const CreateHotelSwagger = () =>
   applyDecorators(
     ApiOperation({
@@ -136,16 +156,15 @@ export const CreateHotelSwagger = () =>
             type: 'string',
             example:
               '[{"price":150,"price_egp":1500,"capacity":2,"translations":[{"language":"ar","name":"غرفة ديلوكس","description":"غرفة فاخرة مع إطلالة على البحر"},{"language":"en","name":"Deluxe Room","description":"Luxury room with sea view"}]}]',
-            description:
-              'JSON string - مصفوفة الغرف (اختياري). كل غرفة تحتوي: price, price_egp, capacity (عدد الضيوف لكل وحدة 1-50، اختياري), adult_capacity, child_capacity, children_under_3_capacity, children_under_6_capacity, children_6_to_12_capacity (حدود اختيارية، null بلا حد إضافي), translations[]',
+            description: `JSON string - مصفوفة الغرف (اختياري). كل غرفة تحتوي: price, price_egp, capacity (عدد الضيوف لكل وحدة 1-50، اختياري), adult_capacity, child_capacity, children_under_3_capacity, children_under_6_capacity, children_6_to_12_capacity (حدود اختيارية، null بلا حد إضافي), translations[]. ${CHILD_FEE_DOC} ${PHOTO_ORDER_DOC}`,
           },
           addons: {
             type: 'string',
             example:
-              '[{"price":50,"price_egp":500,"translations":[{"language":"ar","name":"إفطار","description":"وجبة إفطار فاخرة"},{"language":"en","name":"Breakfast","description":"Luxury breakfast"}]}]',
-            description:
-              'JSON string - مصفوفة الإضافات (اختياري). كل إضافة تحتوي: price, price_egp, translations[]',
+              '[{"price":50,"price_egp":500,"translations":[{"language":"ar","name":"إفطار","description":"وجبة إفطار فاخرة"},{"language":"en","name":"Breakfast","description":"Luxury breakfast"}],"photo_order":[{"upload_field":"addonPhotos[0][0]"}]}]',
+            description: `JSON string - مصفوفة الإضافات (اختياري). كل إضافة تحتوي: price, price_egp, translations[]. ${PHOTO_ORDER_DOC}`,
           },
+          ...OPTION_PHOTO_FIELDS_DOC,
         },
       },
     }),
@@ -270,6 +289,16 @@ export const FindOneHotelSwagger = () =>
               id: 'room-uuid',
               price: '150.00',
               price_egp: '1500.00',
+              capacity: 4,
+              adult_capacity: 2,
+              child_capacity: 2,
+              children_under_3_capacity: 1,
+              children_under_6_capacity: 2,
+              children_6_to_12_capacity: 2,
+              free_child_count: 1,
+              extra_child_nightly_rate: '15.00',
+              extra_child_nightly_rate_egp: '600.00',
+              photos: [{ id: 'asset-uuid', url: 'https://ik.imagekit.io/...' }],
               is_deleted: false,
               translations: [
                 {
@@ -294,6 +323,7 @@ export const FindOneHotelSwagger = () =>
               id: 'addon-uuid',
               price: '50.00',
               price_egp: '500.00',
+              photos: [],
               is_deleted: false,
               translations: [
                 {
@@ -415,8 +445,7 @@ export const UpdateHotelSwagger = () =>
             type: 'string',
             example:
               '[{"id":"9b2f1c7e-4d3a-4f6b-8a1e-2c5d7f9e0a13","capacity":3,"translations":[{"language":"en","name":"Family Room"}]},{"price":150,"price_egp":1500,"capacity":2,"translations":[{"language":"ar","name":"غرفة ديلوكس"}]}]',
-            description:
-              'JSON string - الغرف (اختياري). صف بدون id يحتاج price, price_egp, translations ويقبل capacity. صف فيه id (مع by_id فقط) كل حقوله اختيارية: price, price_egp, capacity, حدود الإشغال الخمسة، translations. الحقل الغائب يبقى كما هو',
+            description: `JSON string - الغرف (اختياري). صف بدون id يحتاج price, price_egp, translations ويقبل capacity. صف فيه id (مع by_id فقط) كل حقوله اختيارية: price, price_egp, capacity, حدود الإشغال الخمسة، free_child_count والسعران، translations، photo_order. الحقل الغائب يبقى كما هو، وnull لحد إشغال يلغي ذلك الحد. ${CHILD_FEE_DOC} ${PHOTO_ORDER_DOC}`,
           },
           delete_room_ids: {
             type: 'string',
@@ -434,8 +463,7 @@ export const UpdateHotelSwagger = () =>
             type: 'string',
             example:
               '[{"id":"cccccccc-0000-4000-8000-000000000001","price_egp":950},{"price":30,"price_egp":1200,"translations":[{"language":"ar","name":"عشاء رومانسي","description":"عشاء على الشاطئ"}]}]',
-            description:
-              'JSON string - الترقيات (اختياري). صف بدون id يحتاج price, price_egp, translations. صف فيه id (مع addons_write_mode=by_id فقط) كل حقوله اختيارية: price, price_egp, translations',
+            description: `JSON string - الترقيات (اختياري). صف بدون id يحتاج price, price_egp, translations. صف فيه id (مع addons_write_mode=by_id فقط) كل حقوله اختيارية: price, price_egp, translations، photo_order (تعديل الصور وحدها يكفيه {"id","photo_order"}). ${PHOTO_ORDER_DOC}`,
           },
           delete_addon_ids: {
             type: 'string',
@@ -463,6 +491,7 @@ export const UpdateHotelSwagger = () =>
             items: { type: 'string', format: 'binary' },
             description: 'صور معرض جديدة تُضاف للفندق (حتى 20 صورة)',
           },
+          ...OPTION_PHOTO_FIELDS_DOC,
         },
       },
     }),

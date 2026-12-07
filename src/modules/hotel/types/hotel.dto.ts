@@ -6,6 +6,7 @@ import {
   LanguageEnum,
   Prisma,
 } from 'generated/prisma/client';
+import type { PhotoRef } from '../util/option-photos';
 
 export type TranslationInput = {
   language: LanguageEnum;
@@ -20,6 +21,9 @@ type RoomOccupancyLimits = {
   children_under_3_capacity?: number | null;
   children_under_6_capacity?: number | null;
   children_6_to_12_capacity?: number | null;
+  free_child_count?: number | null;
+  extra_child_nightly_rate?: Prisma.Decimal | null;
+  extra_child_nightly_rate_egp?: Prisma.Decimal | null;
 };
 
 export type RoomInput = RoomOccupancyLimits & {
@@ -31,6 +35,7 @@ export type RoomInput = RoomOccupancyLimits & {
     name: string;
     description?: string;
   }[];
+  photo_order?: PhotoRef[];
 };
 
 export type RoomUpdateInput = RoomOccupancyLimits & {
@@ -39,12 +44,14 @@ export type RoomUpdateInput = RoomOccupancyLimits & {
   price_egp?: Prisma.Decimal | null;
   capacity?: number | null;
   translations?: RoomInput['translations'];
+  photo_order?: PhotoRef[];
 };
 
 export type AddonInput = {
   price: Prisma.Decimal;
   price_egp: Prisma.Decimal;
   translations: { language: LanguageEnum; name: string; description: string }[];
+  photo_order?: PhotoRef[];
 };
 
 export type AddonUpdateInput = {
@@ -52,6 +59,7 @@ export type AddonUpdateInput = {
   price?: Prisma.Decimal;
   price_egp?: Prisma.Decimal | null;
   translations?: AddonInput['translations'];
+  photo_order?: PhotoRef[];
 };
 
 export type CreateHotelDto = {

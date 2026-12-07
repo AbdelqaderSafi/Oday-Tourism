@@ -25,6 +25,11 @@ import {
   invalidInput,
   roomIdsRequired,
 } from '../hotel-availability/util/availability.errors';
+import {
+  groupHotelUploads,
+  PhotoSlot,
+  resolveOptionPhotos,
+} from './util/option-photos';
 
 type CatalogWriteRequest = Pick<
   UpdateHotelRequest,
@@ -36,6 +41,16 @@ type CatalogWriteRequest = Pick<
   | 'delete_addon_ids'
 >;
 
+type GalleryOwner =
+  | { kind: 'ROOM_IMAGE'; roomId: string }
+  | { kind: 'ADDON_IMAGE'; addonId: string };
+
+// A row's new gallery and its request path for errors; photos is undefined when the gallery is left as it is.
+type RowGallery = { photos: PhotoSlot[] | undefined; field: string };
+
+// ImageKit file ids unlinked by the write, deleted only after it commits.
+type DetachedFiles = string[];
+
 const isExistingRoom = (
   row: RoomInput | RoomUpdateInput,
 ): row is RoomUpdateInput => 'id' in row;
@@ -44,6 +59,22 @@ const isExistingAddon = (
   row: AddonInput | AddonUpdateInput,
 ): row is AddonUpdateInput => 'id' in row;
 
+type RowKeys = 'id' | 'translations' | 'photo_order';
+
+// The row's editable columns: the id selects the row, translations and the gallery are written separately.
+function columnsOf<T extends Partial<Record<RowKeys, unknown>>>(row: T) {
+  const columns: Partial<T> = { ...row };
+  delete columns.id;
+  delete columns.translations;
+  delete columns.photo_order;
+  return columns as Omit<T, RowKeys>;
+}
+
+const definedOnly = <T extends object>(value: T) =>
+  Object.fromEntries(
+    Object.entries(value).filter(([, field]) => field !== undefined),
+  ) as Partial<T>;
+
 @Injectable()
 export class HotelService {
   constructor(
@@ -51,14 +82,9 @@ export class HotelService {
     private readonly filesService: FileService,
   ) {}
 
-  async create(
-    createHotelDto: CreateHotelDto,
-    files: {
-      mainImages?: Express.Multer.File[];
-      subImages?: Express.Multer.File[];
-    },
-  ) {
-    if (!files?.mainImages || files.mainImages.length === 0) {
+  async create(createHotelDto: CreateHotelDto, files?: Express.Multer.File[]) {
+    const uploads = groupHotelUploads(files);
+    if (uploads.mainImages.length === 0) {
       throw new BadRequestException(
         'يجب إرفاق صورة رئيسية واحدة على الأقل للفندق',
       );
@@ -66,6 +92,7 @@ export class HotelService {
 
     const hotelId = randomUUID();
     const { translations, rooms, addons, slug, ...rest } = createHotelDto;
+    const photos = resolveOptionPhotos({ rooms, addons }, uploads);
 
     return this.prismaService.$transaction(async (tx) => {
       await tx.hotels.create({
@@ -87,38 +114,21 @@ export class HotelService {
         });
       }
 
-      if (rooms?.length) {
-        for (const room of rooms) {
-          await this.createRoom(tx, hotelId, room);
-        }
+      for (const [index, room] of (rooms ?? []).entries()) {
+        await this.createRoom(tx, hotelId, room, {
+          photos: photos.rooms[index],
+          field: `rooms.${index}.photo_order`,
+        });
       }
 
-      if (addons?.length) {
-        for (const addon of addons) {
-          await this.createAddon(tx, hotelId, addon);
-        }
+      for (const [index, addon] of (addons ?? []).entries()) {
+        await this.createAddon(tx, hotelId, addon, {
+          photos: photos.addons[index],
+          field: `addons.${index}.photo_order`,
+        });
       }
 
-      const now = new Date();
-      const allAssets = [
-        ...(files.mainImages || []).map((file) => ({
-          ...file,
-          kind: 'HOTEL_MAIN_IMAGE',
-        })),
-        ...(files.subImages || []).map((file) => ({
-          ...file,
-          kind: 'HOTEL_GALLERY_IMAGE',
-        })),
-      ];
-
-      for (const file of allAssets) {
-        await tx.$executeRaw`
-          INSERT INTO assets
-            (id, storage_provider_name, file_id, url, file_type, file_size_in_kb, kind, hotel_id, created_at, updated_at)
-          VALUES
-            (${randomUUID()}, 'IMAGE_KIT', ${file['fileId']!}, ${file['url']!}, ${file.mimetype}, ${Math.floor(file.size / 1024)}, ${file.kind}, ${hotelId}, ${now}, ${now})
-        `;
-      }
+      await this.insertHotelImages(tx, hotelId, uploads);
 
       return tx.hotels.findUniqueOrThrow({
         where: { id: hotelId },
@@ -167,10 +177,7 @@ export class HotelService {
   async update(
     id: string,
     updateHotelDto: UpdateHotelRequest,
-    files?: {
-      mainImages?: Express.Multer.File[];
-      subImages?: Express.Multer.File[];
-    },
+    files?: Express.Multer.File[],
   ) {
     const hotel = await this.prismaService.hotels.findUnique({
       where: { id },
@@ -206,11 +213,23 @@ export class HotelService {
       throwPriceIssues(getDiscountPriceIssues(merged));
     }
 
+    const uploads = groupHotelUploads(files);
+    const photos = resolveOptionPhotos({ rooms, addons }, uploads);
+    const roomGallery = (index: number): RowGallery => ({
+      photos: photos.rooms[index],
+      field: `rooms.${index}.photo_order`,
+    });
+    const addonGallery = (index: number): RowGallery => ({
+      photos: photos.addons[index],
+      field: `addons.${index}.photo_order`,
+    });
+
     const fileIdsToDelete = hotel.assets
       .filter((a) => deleteAssetIds?.includes(a.id))
       .map((a) => a.fileId);
 
-    await this.prismaService.$transaction(async (tx) => {
+    const detached = await this.prismaService.$transaction(async (tx) => {
+      const detachedFiles: DetachedFiles = [];
       const catalogWrite = {
         rooms,
         rooms_write_mode,
@@ -276,51 +295,62 @@ export class HotelService {
       }
 
       if (rooms_write_mode === 'by_id') {
-        await this.writeRoomsById(tx, id, rooms ?? [], delete_room_ids ?? []);
+        for (const [index, row] of (rooms ?? []).entries()) {
+          if (isExistingRoom(row))
+            detachedFiles.push(
+              ...(await this.updateRoom(
+                tx,
+                row,
+                `rooms.${index}.`,
+                roomGallery(index),
+              )),
+            );
+          else await this.createRoom(tx, id, row, roomGallery(index));
+        }
+        if (delete_room_ids?.length) {
+          await tx.room.updateMany({
+            where: { id: { in: delete_room_ids }, hotel_id: id },
+            data: { is_deleted: true },
+          });
+        }
       } else if (rooms !== undefined) {
-        await this.replaceRooms(
-          tx,
-          id,
-          rooms.filter((row): row is RoomInput => !isExistingRoom(row)),
-        );
+        await tx.room.updateMany({
+          where: { hotel_id: id, is_deleted: false },
+          data: { is_deleted: true },
+        });
+        for (const [index, row] of rooms.entries()) {
+          if (!isExistingRoom(row))
+            await this.createRoom(tx, id, row, roomGallery(index));
+        }
       }
 
       if (addons_write_mode === 'by_id') {
-        await this.writeAddonsById(
-          tx,
-          id,
-          addons ?? [],
-          delete_addon_ids ?? [],
-        );
+        for (const [index, row] of (addons ?? []).entries()) {
+          if (isExistingAddon(row))
+            detachedFiles.push(
+              ...(await this.updateAddon(tx, row, addonGallery(index))),
+            );
+          else await this.createAddon(tx, id, row, addonGallery(index));
+        }
+        if (delete_addon_ids?.length) {
+          await tx.hotelAddon.updateMany({
+            where: { id: { in: delete_addon_ids }, hotel_id: id },
+            data: { is_deleted: true },
+          });
+        }
       } else if (addons !== undefined) {
-        await this.replaceAddons(
-          tx,
-          id,
-          addons.filter((row): row is AddonInput => !isExistingAddon(row)),
-        );
-      }
-
-      if (files?.mainImages?.length || files?.subImages?.length) {
-        const now = new Date();
-        const allAssets = [
-          ...(files.mainImages || []).map((file) => ({
-            ...file,
-            kind: 'HOTEL_MAIN_IMAGE',
-          })),
-          ...(files.subImages || []).map((file) => ({
-            ...file,
-            kind: 'HOTEL_GALLERY_IMAGE',
-          })),
-        ];
-        for (const file of allAssets) {
-          await tx.$executeRaw`
-            INSERT INTO assets
-              (id, storage_provider_name, file_id, url, file_type, file_size_in_kb, kind, hotel_id, created_at, updated_at)
-            VALUES
-              (${randomUUID()}, 'IMAGE_KIT', ${file['fileId']!}, ${file['url']!}, ${file.mimetype}, ${Math.floor(file.size / 1024)}, ${file.kind}, ${id}, ${now}, ${now})
-          `;
+        await tx.hotelAddon.updateMany({
+          where: { hotel_id: id, is_deleted: false },
+          data: { is_deleted: true },
+        });
+        for (const [index, row] of addons.entries()) {
+          if (!isExistingAddon(row))
+            await this.createAddon(tx, id, row, addonGallery(index));
         }
       }
+
+      await this.insertHotelImages(tx, id, uploads);
+      return detachedFiles;
     });
 
     await Promise.allSettled(
@@ -328,6 +358,7 @@ export class HotelService {
         this.filesService.deleteFileFromImageKit(fileId),
       ),
     );
+    await this.deleteUnreferencedFiles(detached);
 
     return this.prismaService.hotels.findUniqueOrThrow({
       where: { id },
@@ -340,6 +371,105 @@ export class HotelService {
       where: { id },
       data: { is_deleted: true },
     });
+  }
+
+  private async insertHotelImages(
+    tx: Prisma.TransactionClient,
+    hotelId: string,
+    uploads: {
+      mainImages: Express.Multer.File[];
+      subImages: Express.Multer.File[];
+    },
+  ) {
+    const now = new Date();
+    const allAssets = [
+      ...uploads.mainImages.map((file) => ({
+        ...file,
+        kind: 'HOTEL_MAIN_IMAGE',
+      })),
+      ...uploads.subImages.map((file) => ({
+        ...file,
+        kind: 'HOTEL_GALLERY_IMAGE',
+      })),
+    ];
+    for (const file of allAssets) {
+      await tx.$executeRaw`
+        INSERT INTO assets
+          (id, storage_provider_name, file_id, url, file_type, file_size_in_kb, kind, hotel_id, created_at, updated_at)
+        VALUES
+          (${randomUUID()}, 'IMAGE_KIT', ${file['fileId']!}, ${file['url']!}, ${file.mimetype}, ${Math.floor(file.size / 1024)}, ${file.kind}, ${hotelId}, ${now}, ${now})
+      `;
+    }
+  }
+
+  // Replaces a room or upgrade gallery with the requested order. Retained assets must already belong to the owner.
+  private async writeGallery(
+    tx: Prisma.TransactionClient,
+    owner: GalleryOwner,
+    { photos, field }: RowGallery,
+  ): Promise<DetachedFiles> {
+    if (photos === undefined) return [];
+    const ownerWhere =
+      owner.kind === 'ROOM_IMAGE'
+        ? { roomId: owner.roomId }
+        : { addonId: owner.addonId };
+    const current = await tx.asset.findMany({
+      where: ownerWhere,
+      select: { id: true, fileId: true },
+    });
+    const currentIds = new Set(current.map((asset) => asset.id));
+    photos.forEach((slot, position) => {
+      if ('assetId' in slot && !currentIds.has(slot.assetId))
+        throw invalidInput(
+          `${field}.${position}`,
+          'asset_id لا يخص هذه الغرفة أو الترقية',
+        );
+    });
+    const kept = new Set(
+      photos.flatMap((slot) => ('assetId' in slot ? [slot.assetId] : [])),
+    );
+    const removed = current.filter((asset) => !kept.has(asset.id));
+    if (removed.length) {
+      await tx.asset.deleteMany({
+        where: { id: { in: removed.map((asset) => asset.id) } },
+      });
+    }
+    for (const [position, slot] of photos.entries()) {
+      if ('assetId' in slot) {
+        await tx.asset.update({
+          where: { id: slot.assetId },
+          data: { position },
+        });
+      } else {
+        await tx.asset.create({
+          data: {
+            id: randomUUID(),
+            fileId: slot.file.fileId!,
+            url: slot.file.url!,
+            fileType: slot.file.mimetype,
+            fileSizeInKB: Math.floor(slot.file.size / 1024),
+            kind: owner.kind,
+            position,
+            ...ownerWhere,
+          },
+        });
+      }
+    }
+    return removed.map((asset) => asset.fileId);
+  }
+
+  private async deleteUnreferencedFiles(fileIds: DetachedFiles) {
+    if (!fileIds.length) return;
+    const stillUsed = await this.prismaService.asset.findMany({
+      where: { fileId: { in: fileIds } },
+      select: { fileId: true },
+    });
+    const used = new Set(stillUsed.map((asset) => asset.fileId));
+    await Promise.allSettled(
+      fileIds
+        .filter((fileId) => !used.has(fileId))
+        .map((fileId) => this.filesService.deleteFileFromImageKit(fileId)),
+    );
   }
 
   // Room and add-on writes lock the hotel row first; calendar writes do the same, so the two never deadlock.
@@ -396,40 +526,11 @@ export class HotelService {
       throw invalidInput(field, 'معرّف ترقية غير صالح لهذا الفندق');
   }
 
-  private async replaceAddons(
-    tx: Prisma.TransactionClient,
-    hotelId: string,
-    addons: AddonInput[],
-  ) {
-    await tx.hotelAddon.updateMany({
-      where: { hotel_id: hotelId, is_deleted: false },
-      data: { is_deleted: true },
-    });
-    for (const addon of addons) await this.createAddon(tx, hotelId, addon);
-  }
-
-  private async writeAddonsById(
-    tx: Prisma.TransactionClient,
-    hotelId: string,
-    rows: (AddonInput | AddonUpdateInput)[],
-    deleteIds: string[],
-  ) {
-    for (const row of rows) {
-      if (isExistingAddon(row)) await this.updateAddon(tx, row);
-      else await this.createAddon(tx, hotelId, row);
-    }
-    if (deleteIds.length) {
-      await tx.hotelAddon.updateMany({
-        where: { id: { in: deleteIds }, hotel_id: hotelId },
-        data: { is_deleted: true },
-      });
-    }
-  }
-
   private async createAddon(
     tx: Prisma.TransactionClient,
     hotelId: string,
     addon: AddonInput,
+    gallery: RowGallery,
   ) {
     const addonId = randomUUID();
     const { translations, price, price_egp } = addon;
@@ -441,13 +542,16 @@ export class HotelService {
         data: { addon_id: addonId, ...translation },
       });
     }
+    await this.writeGallery(tx, { kind: 'ADDON_IMAGE', addonId }, gallery);
   }
 
   private async updateAddon(
     tx: Prisma.TransactionClient,
-    { id, translations, ...fields }: AddonUpdateInput,
-  ) {
-    await tx.hotelAddon.update({ where: { id }, data: fields });
+    row: AddonUpdateInput,
+    gallery: RowGallery,
+  ): Promise<DetachedFiles> {
+    const { id, translations } = row;
+    await tx.hotelAddon.update({ where: { id }, data: columnsOf(row) });
     for (const translation of translations ?? []) {
       await tx.hotelAddonTranslation.upsert({
         where: {
@@ -460,6 +564,7 @@ export class HotelService {
         create: { addon_id: id, ...translation },
       });
     }
+    return this.writeGallery(tx, { kind: 'ADDON_IMAGE', addonId: id }, gallery);
   }
 
   private async assertActiveRooms(
@@ -476,59 +581,32 @@ export class HotelService {
       throw invalidInput(field, 'معرّف غرفة غير صالح لهذا الفندق');
   }
 
-  private async replaceRooms(
-    tx: Prisma.TransactionClient,
-    hotelId: string,
-    rooms: RoomInput[],
-  ) {
-    await tx.room.updateMany({
-      where: { hotel_id: hotelId, is_deleted: false },
-      data: { is_deleted: true },
-    });
-    for (const room of rooms) await this.createRoom(tx, hotelId, room);
-  }
-
-  private async writeRoomsById(
-    tx: Prisma.TransactionClient,
-    hotelId: string,
-    rows: (RoomInput | RoomUpdateInput)[],
-    deleteIds: string[],
-  ) {
-    for (const [index, row] of rows.entries()) {
-      if (isExistingRoom(row))
-        await this.updateRoom(tx, row, `rooms.${index}.`);
-      else await this.createRoom(tx, hotelId, row);
-    }
-    if (deleteIds.length) {
-      await tx.room.updateMany({
-        where: { id: { in: deleteIds }, hotel_id: hotelId },
-        data: { is_deleted: true },
-      });
-    }
-  }
-
   private async createRoom(
     tx: Prisma.TransactionClient,
     hotelId: string,
     room: RoomInput,
+    gallery: RowGallery,
   ) {
     const roomId = randomUUID();
-    const { translations, ...fields } = room;
     await tx.room.create({
-      data: { id: roomId, hotel_id: hotelId, ...fields },
+      data: { id: roomId, hotel_id: hotelId, ...columnsOf(room) },
     });
-    for (const translation of translations) {
+    for (const translation of room.translations) {
       await tx.roomTranslation.create({
         data: { room_id: roomId, ...translation },
       });
     }
+    await this.writeGallery(tx, { kind: 'ROOM_IMAGE', roomId }, gallery);
   }
 
+  // Only supplied keys change. A null free_child_count removes the extra-child policy, both tariffs included.
   private async updateRoom(
     tx: Prisma.TransactionClient,
-    { id, translations, ...fields }: RoomUpdateInput,
+    row: RoomUpdateInput,
     fieldPrefix: string,
-  ) {
+    gallery: RowGallery,
+  ): Promise<DetachedFiles> {
+    const { id, translations } = row;
     const stored = await tx.room.findUniqueOrThrow({
       where: { id },
       select: {
@@ -538,13 +616,21 @@ export class HotelService {
         children_under_3_capacity: true,
         children_under_6_capacity: true,
         children_6_to_12_capacity: true,
+        free_child_count: true,
+        extra_child_nightly_rate: true,
+        extra_child_nightly_rate_egp: true,
       },
     });
-    const changed = Object.fromEntries(
-      Object.entries(fields).filter(([, value]) => value !== undefined),
-    );
-    assertOccupancy({ ...stored, ...changed }, fieldPrefix);
-    await tx.room.update({ where: { id }, data: fields });
+    const changed = definedOnly(columnsOf(row));
+    const data = {
+      ...(changed.free_child_count === null && {
+        extra_child_nightly_rate: null,
+        extra_child_nightly_rate_egp: null,
+      }),
+      ...changed,
+    };
+    assertOccupancy({ ...stored, ...data }, fieldPrefix);
+    await tx.room.update({ where: { id }, data });
     for (const translation of translations ?? []) {
       await tx.roomTranslation.upsert({
         where: {
@@ -557,5 +643,6 @@ export class HotelService {
         create: { room_id: id, ...translation },
       });
     }
+    return this.writeGallery(tx, { kind: 'ROOM_IMAGE', roomId: id }, gallery);
   }
 }
