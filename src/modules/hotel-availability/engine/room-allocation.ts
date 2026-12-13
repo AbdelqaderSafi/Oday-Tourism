@@ -1,7 +1,13 @@
 import type { Cents } from './money';
+import type { AgePricing } from './child-rules';
 import {
+  AgeSearch,
+  AllocationTooComplex,
   assignParty,
   ChildFee,
+  createAgeSearch,
+  createWorkBudget,
+  WorkBudget,
   HostUnit,
   OccupancyLimits,
   Party,
@@ -15,6 +21,8 @@ export type AllocationCandidate = {
   unitStayTotal: Cents | null;
   limits: OccupancyLimits;
   childFee?: ChildFee | null;
+  childSlots?: number[];
+  agePricing?: AgePricing | null;
 };
 
 export type RoomPick = { roomId: string; quantity: number };
@@ -27,6 +35,7 @@ export type AssignedUnit = {
   roomId: string;
   children: number;
   charged: number;
+  fee: Cents | null;
 };
 
 export type SelectionAssignment = {
@@ -56,9 +65,12 @@ export function compareRoomPicks(a: RoomPick[], b: RoomPick[]): number {
 const unitsOf = (type: AllocationCandidate, quantity: number): PickedUnit[] =>
   Array.from({ length: quantity }, () => ({
     roomId: type.roomId,
+    key: type.roomId,
     capacity: type.capacity,
     limits: type.limits,
     childFee: type.childFee ?? null,
+    childSlots: type.childSlots ?? [],
+    agePricing: type.agePricing ?? null,
   }));
 
 // Depth-first over types in room_id order, with q units of each. Ranking: cost (0 for the on-request pass),
@@ -69,6 +81,7 @@ function bestPlan(
   party: Party,
   unitCost: (type: AllocationCandidate) => Cents,
   withChildFees: boolean,
+  search: AgeSearch,
 ): Plan | null {
   const types = candidates
     .filter((candidate) => candidate.capacity > 0 && candidate.maxQuantity > 0)
@@ -94,7 +107,7 @@ function bestPlan(
       if (count < 1 || room < partyGuests(party)) return;
       const plan = { rooms: [...picks], count, cost };
       if (!isBetter(plan)) return;
-      const assignment = assignParty(units, party);
+      const assignment = assignParty(units, party, search);
       if (!assignment) return;
       if (withChildFees) {
         if (assignment.fee === null) return;
@@ -127,19 +140,31 @@ function bestPlan(
   return best;
 }
 
+// A search that runs out of budget offers nothing: a plan found before the cut may not be the cheapest one.
 export function chooseAllocation(
   candidates: AllocationCandidate[],
   party: Party,
+  budget: WorkBudget = createWorkBudget(),
 ): Allocation | null {
-  const priced = bestPlan(
-    candidates.filter((candidate) => candidate.unitStayTotal !== null),
-    party,
-    (candidate) => candidate.unitStayTotal ?? 0,
-    true,
+  const search = createAgeSearch(
+    candidates.flatMap((candidate) => unitsOf(candidate, 1)),
+    budget,
   );
-  if (priced) return { rooms: priced.rooms, total: priced.cost };
-  const onRequest = bestPlan(candidates, party, () => 0, false);
-  return onRequest ? { rooms: onRequest.rooms, total: null } : null;
+  try {
+    const priced = bestPlan(
+      candidates.filter((candidate) => candidate.unitStayTotal !== null),
+      party,
+      (candidate) => candidate.unitStayTotal ?? 0,
+      true,
+      search,
+    );
+    if (priced) return { rooms: priced.rooms, total: priced.cost };
+    const onRequest = bestPlan(candidates, party, () => 0, false, search);
+    return onRequest ? { rooms: onRequest.rooms, total: null } : null;
+  } catch (error) {
+    if (error instanceof AllocationTooComplex) return null;
+    throw error;
+  }
 }
 
 // Stock check for an exact selection: every type is offered and has enough units for the stay.
@@ -162,10 +187,12 @@ export function isSelectionInStock(
 }
 
 // The cheapest placement of the party in exactly these units, or null when they are out of stock or cannot hold it.
+// Throws AllocationTooComplex when the budget runs out, which is not the same answer as "cannot hold it".
 export function assignSelection(
   rooms: RoomPick[],
   candidates: AllocationCandidate[],
   party: Party,
+  budget: WorkBudget = createWorkBudget(),
 ): SelectionAssignment | null {
   if (!isSelectionInStock(rooms, candidates)) return null;
   const candidatesById = new Map(
@@ -174,13 +201,14 @@ export function assignSelection(
   const units = rooms.flatMap(({ roomId, quantity }) =>
     unitsOf(candidatesById.get(roomId) as AllocationCandidate, quantity),
   );
-  const assignment = assignParty(units, party);
+  const assignment = assignParty(units, party, createAgeSearch(units, budget));
   if (!assignment) return null;
   return {
     units: units.map((unit, index) => ({
       roomId: unit.roomId,
       children: assignment.children[index],
       charged: assignment.charged[index],
+      fee: assignment.fees[index],
     })),
     childFee: assignment.fee,
   };
@@ -191,5 +219,10 @@ export function isSelectionFeasible(
   candidates: AllocationCandidate[],
   party: Party,
 ): boolean {
-  return assignSelection(rooms, candidates, party) !== null;
+  try {
+    return assignSelection(rooms, candidates, party) !== null;
+  } catch (error) {
+    if (error instanceof AllocationTooComplex) return false;
+    throw error;
+  }
 }

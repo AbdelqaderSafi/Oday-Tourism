@@ -72,6 +72,7 @@ export type StayQuoteResponse = {
     children_under_3_capacity: number | null;
     children_under_6_capacity: number | null;
     children_6_to_12_capacity: number | null;
+    child_age_slots: number[];
     max_quantity: number;
     unit_stay_total: string | null;
   }[];

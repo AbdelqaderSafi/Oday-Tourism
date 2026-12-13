@@ -7,6 +7,10 @@ import {
   Prisma,
 } from 'generated/prisma/client';
 import type { PhotoRef } from '../util/option-photos';
+import type {
+  ChildAgeRateValue,
+  ChildFeePolicyValue,
+} from 'src/modules/utils/child-rules.util';
 
 export type TranslationInput = {
   language: LanguageEnum;
@@ -24,6 +28,9 @@ type RoomOccupancyLimits = {
   free_child_count?: number | null;
   extra_child_nightly_rate?: Prisma.Decimal | null;
   extra_child_nightly_rate_egp?: Prisma.Decimal | null;
+  child_fee_policy?: ChildFeePolicyValue | null;
+  child_age_slots?: number[];
+  child_age_rates?: ChildAgeRateValue[];
 };
 
 export type RoomInput = RoomOccupancyLimits & {

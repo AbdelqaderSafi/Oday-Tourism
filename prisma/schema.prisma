@@ -180,6 +180,10 @@ model Room {
   free_child_count             Int?              @db.UnsignedTinyInt
   extra_child_nightly_rate     Decimal?          @db.Decimal(10, 2)
   extra_child_nightly_rate_egp Decimal?          @db.Decimal(10, 2)
+  // Age-based child rules, stored as the API returns them. A policy outranks age rates, which outrank the legacy fee.
+  child_fee_policy             Json?
+  child_age_slots              Json              @default(dbgenerated("(json_array())"))
+  child_age_rates              Json              @default(dbgenerated("(json_array())"))
   calendar_revision            Int               @default(0) @db.UnsignedInt
   hotel_id                     String            @db.VarChar(36)
   is_deleted                   Boolean           @default(false)

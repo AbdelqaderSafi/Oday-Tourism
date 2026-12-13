@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { z } from 'zod';
 import { Prisma } from 'generated/prisma/client';
 import { nullablePriceField } from './price.util';
+import { childRuleIssues } from './child-rules.util';
 
 export const MAX_ROOM_CAPACITY = 50;
 
@@ -101,10 +102,16 @@ export type OccupancyValues = Partial<
   free_child_count?: number | null;
   extra_child_nightly_rate?: Prisma.Decimal | null;
   extra_child_nightly_rate_egp?: Prisma.Decimal | null;
+  child_fee_policy?: unknown;
+  child_age_slots?: unknown;
 };
 
 type OccupancyIssue = {
-  field: OccupancyField | ChildFeeField;
+  field:
+    | OccupancyField
+    | ChildFeeField
+    | 'child_fee_policy'
+    | 'child_age_slots';
   message: string;
 };
 
@@ -156,6 +163,7 @@ export function occupancyIssues(values: OccupancyValues): OccupancyIssue[] {
             'حدد free_child_count (عدد الأطفال المجانيين) قبل تسعير الطفل الإضافي',
         });
     }
+  issues.push(...childRuleIssues(values));
   return issues;
 }
 

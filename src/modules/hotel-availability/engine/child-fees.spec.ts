@@ -42,6 +42,7 @@ describe('assignParty with extra-child fees', () => {
     expect(assignParty([unit(4500)], family(2, [4, 7]))).toEqual({
       children: [2],
       charged: [1],
+      fees: [4500],
       fee: 4500,
     });
   });
@@ -50,6 +51,7 @@ describe('assignParty with extra-child fees', () => {
     expect(assignParty([unit(4500), unit(4500)], family(2, [4, 7]))).toEqual({
       children: [1, 1],
       charged: [0, 0],
+      fees: [0, 0],
       fee: 0,
     });
   });
@@ -62,6 +64,7 @@ describe('assignParty with extra-child fees', () => {
     expect(assignParty([unit(null)], family(2, [4]))).toEqual({
       children: [1],
       charged: [0],
+      fees: [0],
       fee: 0,
     });
     expect(assignParty([unit(null)], family(2, [4, 7]))?.fee).toBeNull();
@@ -98,6 +101,7 @@ describe('assignParty with extra-child fees', () => {
     expect(assignParty([unpriced, priced], family(1, [5, 7]))).toEqual({
       children: [0, 2],
       charged: [0, 2],
+      fees: [0, 200],
       fee: 200,
     });
   });
