@@ -13,6 +13,7 @@ import {
   occupancyIssues,
   occupancyLimitFields,
 } from 'src/modules/utils/capacity.util';
+import { childRuleFields } from 'src/modules/utils/child-rules.util';
 import { MAX_OPTION_PHOTOS } from './option-photos';
 
 // Zod v4 uuid() is overly strict with version/variant bits.
@@ -80,6 +81,7 @@ const roomInputSchema = z
     capacity: capacityField.optional(),
     ...occupancyLimitFields,
     ...childFeeFields,
+    ...childRuleFields,
     translations: roomTranslationsSchema,
     photo_order: photoOrderField,
   })
@@ -101,6 +103,7 @@ const roomUpdateRowSchema = z.object({
   capacity: capacityField.optional(),
   ...occupancyLimitFields,
   ...childFeeFields,
+  ...childRuleFields,
   translations: roomTranslationsSchema.optional(),
   photo_order: photoOrderField,
 });

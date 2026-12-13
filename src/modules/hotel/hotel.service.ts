@@ -20,6 +20,7 @@ import { removeFields } from '../utils/object.util';
 import { getDiscountPriceIssues, throwPriceIssues } from '../utils/price.util';
 import { HOTEL_CATALOG_INCLUDE } from './util/hotel-catalog';
 import { assertOccupancy } from '../utils/capacity.util';
+import type { ChildFeePolicyValue } from '../utils/child-rules.util';
 import {
   addonIdsRequired,
   invalidInput,
@@ -68,6 +69,19 @@ function columnsOf<T extends Partial<Record<RowKeys, unknown>>>(row: T) {
   delete columns.translations;
   delete columns.photo_order;
   return columns as Omit<T, RowKeys>;
+}
+
+// Prisma writes SQL NULL into a Json column only through DbNull; a cleared policy must read back as null.
+function roomColumns<
+  T extends { child_fee_policy?: ChildFeePolicyValue | null },
+>(columns: T) {
+  const { child_fee_policy: policy, ...rest } = columns;
+  return {
+    ...rest,
+    ...(policy !== undefined && {
+      child_fee_policy: policy ?? Prisma.DbNull,
+    }),
+  };
 }
 
 const definedOnly = <T extends object>(value: T) =>
@@ -589,7 +603,7 @@ export class HotelService {
   ) {
     const roomId = randomUUID();
     await tx.room.create({
-      data: { id: roomId, hotel_id: hotelId, ...columnsOf(room) },
+      data: { id: roomId, hotel_id: hotelId, ...roomColumns(columnsOf(room)) },
     });
     for (const translation of room.translations) {
       await tx.roomTranslation.create({
@@ -619,6 +633,8 @@ export class HotelService {
         free_child_count: true,
         extra_child_nightly_rate: true,
         extra_child_nightly_rate_egp: true,
+        child_fee_policy: true,
+        child_age_slots: true,
       },
     });
     const changed = definedOnly(columnsOf(row));
@@ -630,7 +646,7 @@ export class HotelService {
       ...changed,
     };
     assertOccupancy({ ...stored, ...data }, fieldPrefix);
-    await tx.room.update({ where: { id }, data });
+    await tx.room.update({ where: { id }, data: roomColumns(data) });
     for (const translation of translations ?? []) {
       await tx.roomTranslation.upsert({
         where: {

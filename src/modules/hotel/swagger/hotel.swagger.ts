@@ -9,7 +9,7 @@ import {
 } from '@nestjs/swagger';
 
 const CHILD_FEE_DOC =
-  'free_child_count: عدد الأطفال المجانيين لكل وحدة (0 حتى حد الأطفال أو السعة، null يلغي السياسة ومعها السعران). extra_child_nightly_rate وextra_child_nightly_rate_egp: سعر الطفل الزائد لكل ليلة بالدولار والجنيه (نص عشري بحد أقصى منزلتين، "0.00" مجاني، null يلغي ذلك السعر، ولا يُقبل بدون free_child_count).';
+  'free_child_count: عدد الأطفال المجانيين لكل وحدة (0 حتى حد الأطفال أو السعة، null يلغي السياسة ومعها السعران). extra_child_nightly_rate وextra_child_nightly_rate_egp: سعر الطفل الزائد لكل ليلة بالدولار والجنيه (نص عشري بحد أقصى منزلتين، "0.00" مجاني، null يلغي ذلك السعر، ولا يُقبل بدون free_child_count). child_fee_policy: {"free_under_by_slot":[4,7],"nightly_rate":"40.00","nightly_rate_egp":null} إعفاء واحد لكل خانة (null أو حد حصري 3/4/6/7/12/13، وعدد الخانات = child_capacity)، والطفل غير المعفى يدفع السعر الليلي؛ غيابه يُبقيه وnull يلغيه، وله الأولوية على child_age_rates ثم على free_child_count. child_age_slots: خانات إشغال الأطفال (حدود حصرية 3/6/12/13، عددها = child_capacity، [] للمسح، null مرفوض) وتحل محل حدود الفئات العمرية. child_age_rates: [{"age":0-12,"nightly_rate","nightly_rate_egp"}] سعر لكل عمر (عمر مرة واحدة، سعر واحد على الأقل، [] للمسح). الغرف ذات هذه القواعد تتطلب child_ages.';
 
 const PHOTO_ORDER_DOC =
   'photo_order (اختياري): معرض الصور المرتب؛ كل عنصر {"asset_id"} لإبقاء صورة موجودة لنفس الغرفة/الترقية أو {"upload_field"} لملف مرفوع. غيابه يُبقي المعرض، [] يفرغه، والقائمة تستبدل الترتيب والعضوية. حتى 10 صور.';

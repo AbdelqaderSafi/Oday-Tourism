@@ -1,6 +1,8 @@
 import { HttpException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import { HotelAvailabilityService } from './hotel-availability.service';
+import * as occupancy from './engine/occupancy';
+import * as roomAllocation from './engine/room-allocation';
 import { addDays, hotelToday } from './engine/stay-dates';
 import type { StayQuoteBody } from './types/availability.dto';
 
@@ -288,6 +290,138 @@ describe('HotelAvailabilityService child fees and capacity', () => {
     expect(quote.total).toBe('450.00');
   });
 
+  it('prices an exemption policy ahead of the legacy fee, with the policy rate in extra_children', async () => {
+    const room = familyRoom({
+      child_fee_policy: {
+        free_under_by_slot: [4, 7],
+        nightly_rate: '40.00',
+        nightly_rate_egp: null,
+      },
+    });
+    const free = await serviceWith(room).quote(
+      HOTEL_ID,
+      quoteBody({
+        child_ages: [3, 6],
+        rooms: [{ room_id: FAMILY_ID, quantity: 1 }],
+      }),
+    );
+    expect(free.extra_children_total).toBe('0.00');
+    const paid = await serviceWith(room).quote(
+      HOTEL_ID,
+      quoteBody({
+        child_ages: [4, 4],
+        rooms: [{ room_id: FAMILY_ID, quantity: 1 }],
+      }),
+    );
+    expect(paid).toMatchObject({
+      extra_children_total: '120.00',
+      total: '570.00',
+      rooms: [
+        {
+          extra_children: {
+            count: 1,
+            unit_nightly_rate: '40.00',
+            subtotal: '120.00',
+          },
+        },
+      ],
+    });
+  });
+
+  it('prices age rates per child, omits extra_children, and returns the slots', async () => {
+    const room = familyRoom({
+      child_age_slots: [3, 12],
+      child_age_rates: [
+        { age: 2, nightly_rate: '0.00', nightly_rate_egp: '0.00' },
+        { age: 10, nightly_rate: '40.00', nightly_rate_egp: null },
+      ],
+    });
+    const quote = await serviceWith(room).quote(
+      HOTEL_ID,
+      quoteBody({
+        child_ages: [2, 10],
+        rooms: [{ room_id: FAMILY_ID, quantity: 1 }],
+      }),
+    );
+    expect(quote.extra_children_total).toBe('120.00');
+    expect(quote.total).toBe('570.00');
+    expect(quote.rooms[0].extra_children).toBeUndefined();
+    expect(quote.available_room_types[0].child_age_slots).toEqual([3, 12]);
+    expect(
+      await errorCode(
+        serviceWith(room).quote(
+          HOTEL_ID,
+          quoteBody({
+            child_ages: [4, 10],
+            rooms: [{ room_id: FAMILY_ID, quantity: 1 }],
+          }),
+        ),
+      ),
+    ).toBe('ROOM_CAPACITY_EXCEEDED');
+    const egp = await serviceWith(room).quote(
+      HOTEL_ID,
+      quoteBody({
+        child_ages: [2, 10],
+        visitor_category: 'egyptian-resident',
+        rooms: [{ room_id: FAMILY_ID, quantity: 1 }],
+      }),
+    );
+    expect(egp).toMatchObject({
+      pricing_status: 'ON_REQUEST',
+      extra_children_total: null,
+      total: null,
+    });
+  });
+
+  it('requires ages for a selected room with age rules, whatever REQUIRE_CHILD_AGES says', async () => {
+    const room = familyRoom({ child_age_slots: [12, 12] });
+    expect(
+      await errorCode(
+        serviceWith(room).quote(
+          HOTEL_ID,
+          quoteBody({
+            child_ages: undefined,
+            rooms: [{ room_id: FAMILY_ID, quantity: 1 }],
+          }),
+        ),
+      ),
+    ).toBe('INVALID_INPUT');
+    expect(
+      await errorCode(
+        serviceWith(room).quote(HOTEL_ID, quoteBody({ child_ages: undefined })),
+      ),
+    ).toBe('STAY_UNAVAILABLE');
+    const legacy = await serviceWith(familyRoom()).quote(
+      HOTEL_ID,
+      quoteBody({ children: 1, child_ages: undefined }),
+    );
+    expect(legacy.rooms[0].room_id).toBe(FAMILY_ID);
+  });
+
+  it('answers STAY_UNAVAILABLE, not a capacity error, when the search budget runs out', async () => {
+    const spy = jest
+      .spyOn(occupancy, 'createWorkBudget')
+      .mockImplementation(() => ({ remaining: 0 }));
+    try {
+      const room = familyRoom({ child_age_slots: [12, 12] });
+      const exact = serviceWith(room).quote(
+        HOTEL_ID,
+        quoteBody({ rooms: [{ room_id: FAMILY_ID, quantity: 1 }] }),
+      );
+      expect(await errorCode(exact)).toBe('STAY_UNAVAILABLE');
+      expect(
+        await errorCode(serviceWith(room).quote(HOTEL_ID, quoteBody())),
+      ).toBe('STAY_UNAVAILABLE');
+      const legacy = await serviceWith(familyRoom()).quote(
+        HOTEL_ID,
+        quoteBody({ rooms: [{ room_id: FAMILY_ID, quantity: 1 }] }),
+      );
+      expect(legacy.total).toBe('495.00');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('includes the same child fee in search and calendar totals', async () => {
     const search = await serviceWith(familyRoom()).search({
       destination: 'SHARM_EL_SHEIKH',
@@ -318,5 +452,51 @@ describe('HotelAvailabilityService child fees and capacity', () => {
       available: true,
       total: '165.00',
     });
+  });
+
+  it('shares one work budget across every hotel in a search', async () => {
+    const hotelB = '33333333-3333-4333-8333-333333333333';
+    const roomB = '44444444-4444-4444-8444-444444444444';
+    const budget = { remaining: 77 };
+    const create = jest
+      .spyOn(occupancy, 'createWorkBudget')
+      .mockReturnValue(budget);
+    const choose = jest
+      .spyOn(roomAllocation, 'chooseAllocation')
+      .mockReturnValue(null);
+    const db = {
+      hotels: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: HOTEL_ID, rooms: [familyRoom()] },
+          { id: hotelB, rooms: [familyRoom({ id: roomB })] },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      handleQueryPagination: () => ({ skip: 0, take: 20, page: 1 }),
+      formatPaginationResponse: () => ({}),
+    };
+    try {
+      await new HotelAvailabilityService(
+        db as unknown as DatabaseService,
+      ).search({
+        destination: 'SHARM_EL_SHEIKH',
+        check_in: checkIn,
+        check_out: checkOut,
+        adults: 2,
+        children: 2,
+        child_ages: [4, 7],
+        visitor_category: 'other',
+        page: 1,
+        limit: 20,
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(choose.mock.calls.map((call) => call[2])).toEqual([
+        budget,
+        budget,
+      ]);
+    } finally {
+      create.mockRestore();
+      choose.mockRestore();
+    }
   });
 });

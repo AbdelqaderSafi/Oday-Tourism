@@ -166,6 +166,147 @@ describe('updateHotelValidationSchema room rows', () => {
   });
 });
 
+describe('age-based child rules on room rows', () => {
+  const parse = (rows: unknown[]) =>
+    updateHotelValidationSchema.safeParse({
+      rooms_write_mode: 'by_id',
+      rooms: JSON.stringify(rows),
+    });
+  const row = (extra: object) => parse([{ id: ROOM_ID, ...extra }]);
+
+  it('normalises a policy: amounts to two decimals, missing tariff to null', () => {
+    const result = row({
+      child_capacity: 2,
+      child_fee_policy: { free_under_by_slot: [4, null], nightly_rate: 40 },
+    });
+    expect(result.data?.rooms?.[0]).toMatchObject({
+      child_fee_policy: {
+        free_under_by_slot: [4, null],
+        nightly_rate: '40.00',
+        nightly_rate_egp: null,
+      },
+    });
+  });
+
+  it('accepts every exemption cutoff and rejects others', () => {
+    expect(
+      row({
+        child_capacity: 6,
+        child_fee_policy: { free_under_by_slot: [3, 4, 6, 7, 12, 13] },
+      }).success,
+    ).toBe(true);
+    expect(
+      fields(
+        row({
+          child_capacity: 1,
+          child_fee_policy: { free_under_by_slot: [5] },
+        }),
+      ),
+    ).toContain('rooms.0.child_fee_policy.free_under_by_slot.0');
+  });
+
+  it('keeps an explicit null policy so the service can clear it', () => {
+    expect(row({ child_fee_policy: null }).data?.rooms?.[0]).toMatchObject({
+      child_fee_policy: null,
+    });
+    expect(row({}).data?.rooms?.[0]).not.toHaveProperty('child_fee_policy');
+  });
+
+  it('accepts slot cutoffs 3, 6, 12, 13 and [] but rejects null and other cutoffs', () => {
+    expect(
+      row({ child_capacity: 2, child_age_slots: [3, 13] }).data?.rooms?.[0],
+    ).toMatchObject({ child_age_slots: [3, 13] });
+    expect(row({ child_age_slots: [] }).data?.rooms?.[0]).toMatchObject({
+      child_age_slots: [],
+    });
+    expect(fields(row({ child_age_slots: null }))).toContain(
+      'rooms.0.child_age_slots',
+    );
+    expect(fields(row({ child_capacity: 1, child_age_slots: [4] }))).toContain(
+      'rooms.0.child_age_slots.0',
+    );
+  });
+
+  it('validates age rates: ages 0-12 once each, a price per rule, sorted output', () => {
+    const ok = row({
+      child_age_rates: [
+        { age: 3, nightly_rate: '40', nightly_rate_egp: null },
+        { age: 0, nightly_rate: '0.00', nightly_rate_egp: 0 },
+      ],
+    });
+    expect(ok.data?.rooms?.[0]).toMatchObject({
+      child_age_rates: [
+        { age: 0, nightly_rate: '0.00', nightly_rate_egp: '0.00' },
+        { age: 3, nightly_rate: '40.00', nightly_rate_egp: null },
+      ],
+    });
+    expect(
+      fields(
+        row({
+          child_age_rates: [
+            { age: 3, nightly_rate: '1' },
+            { age: 3, nightly_rate: '2' },
+          ],
+        }),
+      ),
+    ).toContain('rooms.0.child_age_rates');
+    expect(
+      fields(row({ child_age_rates: [{ age: 4, nightly_rate: null }] })),
+    ).toContain('rooms.0.child_age_rates.0');
+    expect(
+      fields(row({ child_age_rates: [{ age: 13, nightly_rate: '1' }] })),
+    ).toContain('rooms.0.child_age_rates.0.age');
+    expect(fields(row({ child_age_rates: null }))).toContain(
+      'rooms.0.child_age_rates',
+    );
+  });
+
+  it('requires list lengths to match child_capacity on a new room', () => {
+    const newRoom = (extra: object) =>
+      parse([
+        {
+          price: '100',
+          price_egp: '4000',
+          capacity: 4,
+          translations: [{ language: 'en', name: 'Family' }],
+          ...extra,
+        },
+      ]);
+    expect(
+      newRoom({
+        child_capacity: 2,
+        child_fee_policy: { free_under_by_slot: [4, 7], nightly_rate: '40' },
+        child_age_slots: [3, 12],
+      }).success,
+    ).toBe(true);
+    expect(
+      fields(
+        newRoom({
+          child_capacity: 2,
+          child_fee_policy: { free_under_by_slot: [4] },
+        }),
+      ),
+    ).toContain('rooms.0.child_fee_policy');
+    expect(
+      fields(newRoom({ child_fee_policy: { free_under_by_slot: [4] } })),
+    ).toContain('rooms.0.child_fee_policy');
+    expect(
+      fields(newRoom({ child_capacity: 1, child_age_slots: [3, 12] })),
+    ).toContain('rooms.0.child_age_slots');
+    expect(
+      fields(newRoom({ child_capacity: 2, child_age_slots: [12] })),
+    ).toContain('rooms.0.child_age_slots');
+    expect(
+      fields(
+        newRoom({
+          child_capacity: 3,
+          child_fee_policy: { free_under_by_slot: [4, 7] },
+        }),
+      ),
+    ).toContain('rooms.0.child_fee_policy');
+  });
+});
+
 describe('child ages on stay quotes', () => {
   const checkIn = addDays(hotelToday(), 10);
   const body = (children: number, child_ages?: number[]) =>

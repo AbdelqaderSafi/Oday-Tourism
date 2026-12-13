@@ -3,6 +3,8 @@ import { DatabaseService } from '../../database/database.service';
 import { parseAmount } from '../engine/money';
 import {
   CalendarNight,
+  ChildAgeRate,
+  ChildExemptionPolicy,
   Rates,
   RoomTypeStock,
   toBaseRate,
@@ -21,6 +23,9 @@ export type StockRoom = {
   free_child_count: number | null;
   extra_child_nightly_rate: Prisma.Decimal | null;
   extra_child_nightly_rate_egp: Prisma.Decimal | null;
+  child_fee_policy: Prisma.JsonValue;
+  child_age_slots: Prisma.JsonValue;
+  child_age_rates: Prisma.JsonValue;
   price: Prisma.Decimal;
   price_egp: Prisma.Decimal | null;
 };
@@ -36,6 +41,9 @@ export const STOCK_ROOM_SELECT = {
   free_child_count: true,
   extra_child_nightly_rate: true,
   extra_child_nightly_rate_egp: true,
+  child_fee_policy: true,
+  child_age_slots: true,
+  child_age_rates: true,
   price: true,
   price_egp: true,
 } satisfies Prisma.RoomSelect;
@@ -101,6 +109,48 @@ export function baseRates(room: Pick<StockRoom, 'price' | 'price_egp'>): Rates {
 const childRate = (amount: Prisma.Decimal | null) =>
   amount === null ? null : parseAmount(amount.toFixed(2));
 
+const storedRate = (amount: unknown) =>
+  typeof amount === 'string' ? parseAmount(amount) : null;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// The JSON columns hold exactly what the write validation accepted; anything else reads as "not configured".
+function storedPolicy(value: Prisma.JsonValue): ChildExemptionPolicy | null {
+  if (!isRecord(value) || !Array.isArray(value.free_under_by_slot)) return null;
+  return {
+    cutoffs: value.free_under_by_slot.map((cutoff) =>
+      typeof cutoff === 'number' ? cutoff : null,
+    ),
+    nightlyRates: {
+      USD: storedRate(value.nightly_rate),
+      EGP: storedRate(value.nightly_rate_egp),
+    },
+  };
+}
+
+const storedSlots = (value: Prisma.JsonValue): number[] =>
+  Array.isArray(value)
+    ? value.filter((slot): slot is number => typeof slot === 'number')
+    : [];
+
+const storedAgeRates = (value: Prisma.JsonValue): ChildAgeRate[] =>
+  Array.isArray(value)
+    ? value.flatMap((rule) =>
+        isRecord(rule)
+          ? [
+              {
+                age: Number(rule.age),
+                rates: {
+                  USD: storedRate(rule.nightly_rate),
+                  EGP: storedRate(rule.nightly_rate_egp),
+                },
+              },
+            ]
+          : [],
+      )
+    : [];
+
 export function toRoomStock(
   room: StockRoom,
   nights: RoomNights,
@@ -123,6 +173,9 @@ export function toRoomStock(
         EGP: childRate(room.extra_child_nightly_rate_egp),
       },
     },
+    childSlots: storedSlots(room.child_age_slots),
+    childFeePolicy: storedPolicy(room.child_fee_policy),
+    childAgeRates: storedAgeRates(room.child_age_rates),
     nights: nights.get(room.id) ?? new Map(),
   };
 }

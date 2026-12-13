@@ -297,6 +297,7 @@ export const StayQuoteSwagger = () =>
               children_under_3_capacity: 1,
               children_under_6_capacity: 2,
               children_6_to_12_capacity: 2,
+              child_age_slots: [],
               max_quantity: 4,
               unit_stay_total: '450.00',
             },

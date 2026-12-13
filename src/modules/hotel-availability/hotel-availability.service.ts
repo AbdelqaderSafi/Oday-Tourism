@@ -13,10 +13,15 @@ import {
 } from './engine/room-allocation';
 import { stayNights } from './engine/stay-dates';
 import { nightOffers } from './engine/stay-calendar';
-import type { Party } from './engine/occupancy';
+import {
+  AllocationTooComplex,
+  createWorkBudget,
+  type Party,
+} from './engine/occupancy';
 import {
   Currency,
   priceStay,
+  requiresChildAges,
   roomStayTerms,
   RoomStayTerms,
   UpgradeSelection,
@@ -33,6 +38,7 @@ import type {
   StaySearchResponse,
 } from './types/availability.dto';
 import {
+  invalidInput,
   notFound,
   roomCapacityExceeded,
   stayUnavailable,
@@ -111,17 +117,32 @@ function exactRooms(
     .map(({ room_id, quantity }) => ({ roomId: room_id, quantity }))
     .sort((a, b) => compareIds(a.roomId, b.roomId));
   if (!isSelectionInStock(rooms, terms)) throw stayUnavailable('rooms');
-  const placement = assignSelection(rooms, terms, party);
+  const placement = withinBudget(
+    () => assignSelection(rooms, terms, party, createWorkBudget()),
+    'rooms',
+  );
   if (!placement) throw roomCapacityExceeded();
   return { rooms, placement };
 }
 
 function recommendedRooms(terms: RoomStayTerms[], party: Party): PlacedRooms {
-  const allocation = chooseAllocation(terms, party);
+  const budget = createWorkBudget();
+  const allocation = chooseAllocation(terms, party, budget);
   const placement =
-    allocation && assignSelection(allocation.rooms, terms, party);
+    allocation &&
+    withinBudget(() => assignSelection(allocation.rooms, terms, party, budget));
   if (!allocation || !placement) throw stayUnavailable();
   return { rooms: allocation.rooms, placement };
+}
+
+// A search that runs out of budget cannot say whether the rooms fit, so the stay is unavailable, not over capacity.
+function withinBudget<T>(run: () => T, field?: 'rooms'): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof AllocationTooComplex) throw stayUnavailable(field);
+    throw error;
+  }
 }
 
 function selectedUpgrades(
@@ -167,10 +188,12 @@ export class HotelAvailabilityService {
       query.check_in,
       query.check_out,
     );
+    const budget = createWorkBudget();
     const offers = hotels.flatMap((hotel) => {
       const allocation = chooseAllocation(
         availableTerms(hotel.rooms, roomNights, stay),
         stay.party,
+        budget,
       );
       return allocation ? [{ hotelId: hotel.id, allocation }] : [];
     });
@@ -231,6 +254,18 @@ export class HotelAvailabilityService {
     if (!hotel) throw notFound('الفندق غير موجود');
 
     const stay = toStay(body);
+    if (body.rooms && stay.party.childAges === null && stay.party.children) {
+      const strict = new Set(
+        hotel.rooms
+          .filter((room) => requiresChildAges(toRoomStock(room, new Map())))
+          .map((room) => room.id),
+      );
+      if (body.rooms.some((room) => strict.has(room.room_id)))
+        throw invalidInput(
+          'child_ages',
+          'أعمار الأطفال مطلوبة للغرف التي تحدد الأطفال أو تسعّرهم حسب العمر',
+        );
+    }
     const roomNights = await loadRoomNights(
       this.prismaService,
       hotel.rooms.map((room) => room.id),
@@ -268,6 +303,7 @@ export class HotelAvailabilityService {
         children_under_3_capacity: type.limits.under3,
         children_under_6_capacity: type.limits.under6,
         children_6_to_12_capacity: type.limits.age6to12,
+        child_age_slots: type.childSlots ?? [],
         max_quantity: type.maxQuantity,
         unit_stay_total: formatAmountOrNull(type.unitStayTotal),
       })),

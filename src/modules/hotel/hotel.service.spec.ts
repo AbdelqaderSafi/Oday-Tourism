@@ -12,7 +12,11 @@ class FakeDecimal {
   }
 }
 jest.mock('generated/prisma/client', () => ({
-  Prisma: { join: (values: unknown[]) => values, Decimal: class {} },
+  Prisma: {
+    join: (values: unknown[]) => values,
+    Decimal: class {},
+    DbNull: 'DbNull',
+  },
 }));
 jest.mock('../database/database.service', () => ({
   DatabaseService: class {},
@@ -36,6 +40,12 @@ const storedRoom = {
   free_child_count: 1,
   extra_child_nightly_rate: new FakeDecimal('15.00'),
   extra_child_nightly_rate_egp: new FakeDecimal('600.00'),
+  child_fee_policy: {
+    free_under_by_slot: [4, 7],
+    nightly_rate: '40.00',
+    nightly_rate_egp: null,
+  },
+  child_age_slots: [3, 12],
 };
 
 function setup(galleryAssets: { id: string; fileId: string }[] = []) {
@@ -168,6 +178,79 @@ describe('HotelService room extra-child policy writes', () => {
       ]) as unknown,
     });
     expect(tx.room.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('HotelService age-based child rules', () => {
+  it('clears the policy as SQL NULL and leaves the age lists alone', async () => {
+    const { service, tx } = setup();
+    await service.update(
+      HOTEL_ID,
+      roomsById([{ id: ROOM_ID, child_fee_policy: null }]),
+    );
+    expect(tx.room.update).toHaveBeenCalledWith({
+      where: { id: ROOM_ID },
+      data: { child_fee_policy: 'DbNull' },
+    });
+  });
+
+  it('saves a new child capacity together with matching policy and slots', async () => {
+    const { service, tx } = setup();
+    const policy = {
+      free_under_by_slot: [4, 4, null],
+      nightly_rate: '40.00',
+      nightly_rate_egp: null,
+    };
+    await service.update(
+      HOTEL_ID,
+      roomsById([
+        {
+          id: ROOM_ID,
+          child_capacity: 3,
+          child_fee_policy: policy,
+          child_age_slots: [3, 12, 12],
+        },
+      ]),
+    );
+    expect(tx.room.update).toHaveBeenCalledWith({
+      where: { id: ROOM_ID },
+      data: {
+        child_capacity: 3,
+        child_fee_policy: policy,
+        child_age_slots: [3, 12, 12],
+      },
+    });
+  });
+
+  it('rejects a child capacity change that leaves the stored policy and slots mismatched', async () => {
+    const { service, tx } = setup();
+    expect(
+      await rejection(
+        service.update(
+          HOTEL_ID,
+          roomsById([{ id: ROOM_ID, child_capacity: 1 }]),
+        ),
+      ),
+    ).toMatchObject({
+      code: 'INVALID_INPUT',
+      errors: expect.arrayContaining([
+        expect.objectContaining({ field: 'rooms.0.child_fee_policy' }),
+        expect.objectContaining({ field: 'rooms.0.child_age_slots' }),
+      ]) as unknown,
+    });
+    expect(tx.room.update).not.toHaveBeenCalled();
+  });
+
+  it('clears the slots with [] so the legacy bands apply again', async () => {
+    const { service, tx } = setup();
+    await service.update(
+      HOTEL_ID,
+      roomsById([{ id: ROOM_ID, child_age_slots: [], child_age_rates: [] }]),
+    );
+    expect(tx.room.update).toHaveBeenCalledWith({
+      where: { id: ROOM_ID },
+      data: { child_age_slots: [], child_age_rates: [] },
+    });
   });
 });
 

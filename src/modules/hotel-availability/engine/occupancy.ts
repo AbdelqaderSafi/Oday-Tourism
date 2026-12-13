@@ -1,4 +1,10 @@
 import type { Cents } from './money';
+import {
+  AgePricing,
+  agePricingCharge,
+  ChildCharge,
+  fitsChildSlots,
+} from './child-rules';
 
 // Per-room occupancy limits. null means "no limit beyond the room's total capacity"; 0 forbids the category.
 export type OccupancyLimits = {
@@ -27,18 +33,28 @@ export type Party = {
 // Each child above `free` in one unit costs stayRate (nightly rate x nights); a null stayRate is priced on request.
 export type ChildFee = { free: number; stayRate: Cents | null };
 
+// childSlots (exclusive age cutoffs) replace the age-band limits when nonempty; agePricing replaces childFee.
+// key names the unit's room type, so searches for different plans can share work on identical rooms.
 export type HostUnit = {
+  key?: string;
   capacity: number;
   limits: OccupancyLimits;
   childFee?: ChildFee | null;
+  childSlots?: number[];
+  agePricing?: AgePricing | null;
 };
 
-// Per unit, in input order: children placed there and how many of them are above the allowance.
+// Per unit, in input order: children placed there, how many of them are charged, and the unit's child fee
+// (null when a charged child has no rate).
 export type PartyAssignment = {
   children: number[];
   charged: number[];
+  fees: (Cents | null)[];
   fee: Cents | null;
 };
+
+const usesAgeRules = (unit: HostUnit) =>
+  Boolean(unit.childSlots?.length) || Boolean(unit.agePricing);
 
 export const partyGuests = (party: Party) => party.adults + party.children;
 
@@ -130,11 +146,13 @@ class FlowNetwork {
 export function assignParty(
   units: HostUnit[],
   party: Party,
+  search?: AgeSearch,
 ): PartyAssignment | null {
   const rooms = units.length;
   if (rooms < 1 || party.adults < 1 || partyGuests(party) < rooms) return null;
   if (units.some((unit) => unit.capacity < 1 || cap(unit.limits.adults) < 1))
     return null;
+  if (units.some(usesAgeRules)) return assignByAge(units, party, search);
 
   const ages = party.childAges;
   const demand = [
@@ -200,17 +218,220 @@ export function assignParty(
   const children = childEdges.map(
     (edge, index) => network.flowOn(edge.free) + charged[index],
   );
-  let fee: Cents | null = 0;
-  for (const [index, unit] of units.entries()) {
-    if (!charged[index]) continue;
+  const fees = units.map((unit, index): Cents | null => {
+    if (!charged[index]) return 0;
     const stayRate = unit.childFee?.stayRate ?? null;
-    if (stayRate === null) {
-      fee = null;
-      break;
-    }
-    fee += charged[index] * stayRate;
+    return stayRate === null ? null : charged[index] * stayRate;
+  });
+  return { children, charged, fees, fee: totalFee(fees) };
+}
+
+function totalFee(fees: (Cents | null)[]): Cents | null {
+  let total = 0;
+  for (const fee of fees) {
+    if (fee === null) return null;
+    total += fee;
   }
-  return { children, charged, fee };
+  return total;
+}
+
+function fitsUnit(unit: HostUnit, adults: number, ages: number[]): boolean {
+  const { limits } = unit;
+  if (adults > cap(limits.adults) || ages.length > cap(limits.children))
+    return false;
+  if (unit.childSlots?.length) return fitsChildSlots(ages, unit.childSlots);
+  const count = (min: number, max: number) =>
+    ages.filter((age) => age >= min && age <= max).length;
+  return (
+    count(0, 2) <= cap(limits.under3) &&
+    count(3, 5) <= cap(limits.under6) &&
+    count(6, 12) <= cap(limits.age6to12)
+  );
+}
+
+function unitCharge(unit: HostUnit, ages: number[]): ChildCharge {
+  if (unit.agePricing) return agePricingCharge(unit.agePricing, ages);
+  const fee = unit.childFee;
+  const charged = fee ? Math.max(0, ages.length - fee.free) : 0;
+  if (!charged || !fee) return { charged: 0, unknown: 0, fee: 0 };
+  return fee.stayRate === null
+    ? { charged, unknown: charged, fee: 0 }
+    : { charged, unknown: 0, fee: charged * fee.stayRate };
+}
+
+type AgePlan = {
+  unknown: number;
+  fee: Cents;
+  units: { children: number; charge: ChildCharge }[];
+};
+
+// The exact search is the only allocation path whose cost explodes with the party, and the stay endpoints are
+// public, so one request (every hotel of a search, every night of a calendar) shares this many steps.
+export const AGE_SEARCH_STEP_LIMIT = 400_000;
+
+export type WorkBudget = { remaining: number };
+
+export const createWorkBudget = (
+  limit: number = AGE_SEARCH_STEP_LIMIT,
+): WorkBudget => ({ remaining: limit });
+
+// Thrown when a request spends its budget: callers treat the stay as unavailable, never as a partial answer.
+export class AllocationTooComplex extends Error {
+  constructor() {
+    super('Allocation search exceeded its step budget');
+  }
+}
+
+// Shared by every plan one allocation call tries for one party: solved room prefixes, the age classes and the
+// request's step budget.
+export type AgeSearch = {
+  memo: Map<string, AgePlan | null>;
+  classOf: (age: number) => string;
+  budget: WorkBudget;
+};
+
+// Ages in one class behave the same under every band, slot cutoff, exemption cutoff and age rate of these units,
+// so the search treats them as interchangeable.
+export function createAgeSearch(
+  units: HostUnit[],
+  budget: WorkBudget = createWorkBudget(),
+): AgeSearch {
+  const boundaries = [
+    ...new Set([
+      3,
+      6,
+      ...units.flatMap((unit) => unit.childSlots ?? []),
+      ...units.flatMap((unit) =>
+        unit.agePricing?.kind === 'exemption'
+          ? unit.agePricing.cutoffs.filter(
+              (cutoff): cutoff is number => cutoff !== null,
+            )
+          : [],
+      ),
+    ]),
+  ];
+  const rateTables = [
+    ...new Set(
+      units.flatMap((unit) =>
+        unit.agePricing?.kind === 'ages' ? [unit.agePricing.stayRates] : [],
+      ),
+    ),
+  ];
+  return {
+    memo: new Map(),
+    budget,
+    classOf: (age) =>
+      [
+        boundaries.filter((boundary) => age >= boundary).length,
+        ...rateTables.map((rates) => String(rates.get(age))),
+      ].join(':'),
+  };
+}
+
+// Exact search for rooms with age-based rules, which a flow cannot express: the last unit takes some adults and
+// a sub-multiset of the age classes, and the units before it share the rest. Ranking matches the flow: fewest
+// children charged without a rate, then the lowest fee. A solved prefix of units is memoised on its unit keys,
+// so plans that start with the same rooms reuse it.
+function assignByAge(
+  units: HostUnit[],
+  party: Party,
+  search: AgeSearch = createAgeSearch(units),
+): PartyAssignment | null {
+  const ages = party.childAges;
+  if (ages === null && party.children > 0) return null;
+  const classes = new Map<string, number[]>();
+  for (const age of ages ?? [])
+    classes.set(search.classOf(age), [
+      ...(classes.get(search.classOf(age)) ?? []),
+      age,
+    ]);
+  const classKeys = [...classes.keys()].sort();
+  const representative = classKeys.map(
+    (key) => (classes.get(key) as number[])[0],
+  );
+  const counts = classKeys.map((key) => (classes.get(key) as number[]).length);
+  const keyed = units.every((unit) => unit.key !== undefined);
+  const memo = keyed ? search.memo : new Map<string, AgePlan | null>();
+  const prefixKey: string[] = [`${classKeys.join(';')}`];
+  const prefixCapacity: number[] = [0];
+  units.forEach((unit, index) => {
+    prefixKey.push(`${prefixKey[index]}/${keyed ? unit.key : index}`);
+    prefixCapacity.push(prefixCapacity[index] + unit.capacity);
+  });
+
+  const solve = (
+    count: number,
+    adults: number,
+    left: number[],
+  ): AgePlan | null => {
+    const children = left.reduce((sum, n) => sum + n, 0);
+    if (count === 0)
+      return adults === 0 && children === 0
+        ? { unknown: 0, fee: 0, units: [] }
+        : null;
+    if (adults + children < count) return null;
+    if (adults + children > prefixCapacity[count]) return null;
+    const key = `${prefixKey[count]}|${adults}|${left.join(',')}`;
+    if (memo.has(key)) return memo.get(key) as AgePlan | null;
+
+    const unit = units[count - 1];
+    let best: AgePlan | null = null;
+    const take = new Array<number>(left.length).fill(0);
+    const pickAdults = (size: number) => {
+      if (--search.budget.remaining < 0) throw new AllocationTooComplex();
+      const unitAges = representative.flatMap((age, c) =>
+        Array<number>(take[c]).fill(age),
+      );
+      const maxAdults = Math.min(adults, unit.capacity - size);
+      let charge: ChildCharge | null = null;
+      for (let taken = 0; taken <= maxAdults; taken++) {
+        if (taken + size < 1) continue;
+        if (!fitsUnit(unit, taken, unitAges)) continue;
+        const rest = solve(
+          count - 1,
+          adults - taken,
+          left.map((n, c) => n - take[c]),
+        );
+        if (!rest) continue;
+        charge ??= unitCharge(unit, unitAges);
+        const unknown = rest.unknown + charge.unknown;
+        const fee = rest.fee + charge.fee;
+        if (
+          !best ||
+          unknown < best.unknown ||
+          (unknown === best.unknown && fee < best.fee)
+        )
+          best = {
+            unknown,
+            fee,
+            units: [...rest.units, { children: size, charge }],
+          };
+      }
+    };
+    const pickChildren = (c: number, size: number) => {
+      if (c === left.length) return pickAdults(size);
+      for (let n = 0; n <= left[c] && size + n <= unit.capacity; n++) {
+        take[c] = n;
+        pickChildren(c + 1, size + n);
+      }
+      take[c] = 0;
+    };
+    pickChildren(0, 0);
+    memo.set(key, best);
+    return best;
+  };
+
+  const plan = solve(units.length, party.adults, counts);
+  if (!plan) return null;
+  const fees = plan.units.map(({ charge }) =>
+    charge.unknown ? null : charge.fee,
+  );
+  return {
+    children: plan.units.map((unit) => unit.children),
+    charged: plan.units.map(({ charge }) => charge.charged),
+    fees,
+    fee: totalFee(fees),
+  };
 }
 
 export function canHost(units: HostUnit[], party: Party): boolean {
