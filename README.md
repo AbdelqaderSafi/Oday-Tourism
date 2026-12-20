@@ -243,29 +243,26 @@ To list a destination's hotels use `GET /hotel?destination=<DESTINATION>`, and f
 | `PATCH` | `/security-approval/service-type/:id` | Update service type |
 | `DELETE` | `/security-approval/service-type/:id` | Delete service type |
 
-#### Airline Pricing
+#### Nationality and airline catalog
 
-| Method | Endpoint | Description |
+Admins add, rename, reprice and delete nationalities and airlines at runtime. Each record has a fixed `UPPER_SNAKE_CASE` key (`nationality` or `airline`), `name_ar`, `name_en` and USD prices. A nationality price of `0` means that processing time is not offered; an airline price of `0` means no extra fee. Reads are public; writes need an admin `Authorization: Bearer <token>`.
+
+| Method | Endpoint | Success |
 |---|---|---|
-| `GET` | `/security-approval/airlines` | List all airlines (enum) |
-| `POST` | `/security-approval/airline-pricing` | Create airline pricing |
-| `GET` | `/security-approval/airline-pricing` | List all airline pricing |
-| `GET` | `/security-approval/airline-pricing/by-airline/:airline` | Get pricing by airline |
-| `GET` | `/security-approval/airline-pricing/:id` | Get airline pricing by ID |
-| `PATCH` | `/security-approval/airline-pricing/:id` | Update airline pricing |
-| `DELETE` | `/security-approval/airline-pricing/:id` | Delete airline pricing |
+| `GET` | `/security-approval/nationality-pricing?view=catalog` | `200` `{ "data": Nationality[] }` |
+| `GET` | `/security-approval/airline-pricing?view=catalog` | `200` `{ "data": Airline[] }` |
+| `POST` | `/security-approval/nationality-pricing` | `201` record (`nationality`, `name_ar`, `name_en`, `price_24h`, `price_72h`) |
+| `PATCH` | `/security-approval/nationality-pricing/:id` | `200` record (`name_ar`, `name_en`, `price_24h`, `price_72h`) |
+| `DELETE` | `/security-approval/nationality-pricing/:id` | `204` empty body (soft delete) |
+| `POST` | `/security-approval/airline-pricing` | `201` record (`airline`, `name_ar`, `name_en`, `price`) |
+| `PATCH` | `/security-approval/airline-pricing/:id` | `200` record (`name_ar`, `name_en`, `price`) |
+| `DELETE` | `/security-approval/airline-pricing/:id` | `204` empty body (soft delete) |
 
-#### Nationality Pricing
+Prices are sent and returned as decimal strings (`"100.50"`). Errors: `409` duplicate key, `400` invalid data (`message` lists each field), `404` missing or deleted record, `401` no valid token. Adding a key that was deleted brings back the same row with the new values.
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/security-approval/nationalities` | List all nationalities (enum) |
-| `POST` | `/security-approval/nationality-pricing` | Create nationality pricing |
-| `GET` | `/security-approval/nationality-pricing` | List all nationality pricing |
-| `GET` | `/security-approval/nationality-pricing/by-nationality/:nationality` | Get pricing by nationality |
-| `GET` | `/security-approval/nationality-pricing/:id` | Get nationality pricing by ID |
-| `PATCH` | `/security-approval/nationality-pricing/:id` | Update nationality pricing |
-| `DELETE` | `/security-approval/nationality-pricing/:id` | Delete nationality pricing |
+The `{ data }` envelope is returned only when `SECURITY_APPROVAL_CATALOG_ENABLED=true`; the frontend switches to full catalog management when it sees it. Without the flag, or without `view=catalog`, the endpoints return the old bare array, and older admin builds keep working: price-only `PATCH`, `POST { airline, price }` for a key from the old list, and `GET /security-approval/airlines` / `/nationalities` (active keys). Records can also be read by id or by key (`/airline-pricing/by-airline/:airline`, `/nationality-pricing/by-nationality/:nationality`).
+
+**Rollout.** `prisma migrate deploy` converts the keys to strings, fills the names, and creates every missing airline at price `0`. Nationalities without a saved record are not created, because their default prices live in the frontend's `lib/airport-config.ts`: copy them into `src/modules/security-approval/catalog/default-catalog.ts`, run `npm run seed:security-approval` (dry run), then `npm run seed:security-approval -- --apply`. The script never changes a saved price and never revives a deleted record. Then set `SECURITY_APPROVAL_CATALOG_ENABLED=true`.
 
 ---
 
@@ -365,6 +362,7 @@ cp .env.example .env
 | `JWT_SECRET` | Yes | Secret key for signing JWT tokens |
 | `IMAGEKIT_SECRET_KEY` | Yes | ImageKit private API key |
 | `PORT` | No | HTTP server port (default: `3000`) |
+| `SECURITY_APPROVAL_CATALOG_ENABLED` | No | `true` returns the `{ data }` catalog for `?view=catalog` (see Security Approval) |
 | `NODE_ENV` | No | `development` or `production` |
 | `ADMIN_EMAIL` | Yes (seed) | Default admin email for bootstrap |
 | `ADMIN_PASSWORD` | Yes (seed) | Default admin password for bootstrap |
@@ -448,6 +446,7 @@ It documents all endpoints with request/response schemas, authentication require
 | `npm run build` | Generate Prisma client and compile TypeScript |
 | `npm run seed` | Seed the database with default data |
 | `npm run seed:availability` | Reset local availability fixtures (local databases only) |
+| `npm run seed:security-approval` | Create missing nationality/airline records from the default catalog (dry run unless `-- --apply`) |
 | `npm run format` | Format source code with Prettier |
 | `npm run lint` | Lint and auto-fix with ESLint |
 | `npm run test` | Run unit tests |

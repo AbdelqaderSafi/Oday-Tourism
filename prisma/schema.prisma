@@ -352,20 +352,28 @@ model SecurityServiceTypeTranslation {
 }
 
 model NationalityPricing {
-  id          String      @id @default(uuid()) @db.VarChar(36)
-  nationality Nationality @unique
-  price_24h   Decimal     @db.Decimal(10, 2)
-  price_72h   Decimal     @db.Decimal(10, 2)
-  is_deleted  Boolean     @default(false)
-  created_at  DateTime    @default(now())
-  updated_at  DateTime    @updatedAt
+  id          String   @id @default(uuid()) @db.VarChar(36)
+  // UPPER_SNAKE_CASE key chosen at creation and never changed (e.g. IRAQ_DOCUMENT)
+  nationality String   @unique @db.VarChar(64)
+  name_ar     String   @db.VarChar(255)
+  name_en     String   @db.VarChar(255)
+  // 0 means the matching processing time is not offered
+  price_24h   Decimal  @db.Decimal(10, 2)
+  price_72h   Decimal  @db.Decimal(10, 2)
+  is_deleted  Boolean  @default(false)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
 
   @@map("nationality_pricing")
 }
 
 model AirlinePricing {
   id         String   @id @default(uuid()) @db.VarChar(36)
-  airline    Airline  @unique
+  // UPPER_SNAKE_CASE key chosen at creation and never changed (e.g. QATAR_AIRWAYS)
+  airline    String   @unique @db.VarChar(64)
+  name_ar    String   @db.VarChar(255)
+  name_en    String   @db.VarChar(255)
+  // 0 means no extra fee for this airline
   price      Decimal  @db.Decimal(10, 2)
   is_deleted Boolean  @default(false)
   created_at DateTime @default(now())
@@ -503,47 +511,9 @@ enum AssetKind {
   ADDON_IMAGE
 }
 
-enum Nationality {
-  PALESTINIAN
-  PALESTINIAN_SYRIAN
-  SYRIAN
-  LEBANESE
-  IRAQI
-  IRAQ_DOCUMENT
-  LIBYAN
-  YEMENI
-  AFRICAN
-  ASIAN
-  KAZAKHSTAN
-  UZBEKISTAN
-  TURKMENISTAN
-  KYRGYZSTAN
-  TAJIKISTAN
-  SUDANESE
-  SAINT_KITTS_AND_NEVIS
-  DOMINICA
-}
-
 enum HotelMealPlan {
   ALL_INCLUSIVE
   BREAKFAST_ONLY
   BREAKFAST_AND_DINNER
   NO_MEALS
-}
-
-enum Airline {
-  QATAR_AIRWAYS
-  EMIRATES
-  AEGEAN
-  TURKISH_AIRLINES
-  OMAN_AIR
-  SAUDIA
-  ETIHAD
-  AIR_ARABIA
-  ROYAL_JORDANIAN
-  ROYAL_AIR_MAROC
-  AIR_ALGERIE
-  NILE_AIR
-  AIR_CAIRO
-  OTHER
 }

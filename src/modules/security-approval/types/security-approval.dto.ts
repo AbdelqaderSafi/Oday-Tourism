@@ -1,9 +1,4 @@
-import {
-  Airline,
-  LanguageEnum,
-  Nationality,
-  Prisma,
-} from 'generated/prisma/client';
+import { LanguageEnum, Prisma } from 'generated/prisma/client';
 
 // ─── Security Service Types ───────────────────────────────────────────────────
 
@@ -29,25 +24,42 @@ export type SecurityServiceTypeResponseDTO =
 // ─── Airline Pricing ──────────────────────────────────────────────────────────
 
 export type CreateAirlinePricingDto = {
-  airline: Airline;
+  airline: string;
+  name_ar?: string;
+  name_en?: string;
   price: Prisma.Decimal;
 };
 
 export type UpdateAirlinePricingDto = Partial<CreateAirlinePricingDto>;
 
-export type AirlinePricingResponseDTO =
-  Prisma.AirlinePricingGetPayload<{}>;
+// Shape returned by the catalog read and by POST / PATCH.
+export type AirlineCatalogItem = {
+  id: string;
+  airline: string;
+  name_ar: string;
+  name_en: string;
+  price: string;
+  is_deleted: boolean;
+};
 
 // ─── Nationality Pricing ──────────────────────────────────────────────────────
 
 export type CreateNationalityPricingDto = {
-  nationality: Nationality;
+  nationality: string;
+  name_ar?: string;
+  name_en?: string;
   price_24h: Prisma.Decimal;
   price_72h: Prisma.Decimal;
 };
 
-export type UpdateNationalityPricingDto =
-  Partial<CreateNationalityPricingDto>;
+export type UpdateNationalityPricingDto = Partial<CreateNationalityPricingDto>;
 
-export type NationalityPricingResponseDTO =
-  Prisma.NationalityPricingGetPayload<{}>;
+export type NationalityCatalogItem = {
+  id: string;
+  nationality: string;
+  name_ar: string;
+  name_en: string;
+  price_24h: string;
+  price_72h: string;
+  is_deleted: boolean;
+};

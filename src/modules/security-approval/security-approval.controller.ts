@@ -6,10 +6,12 @@ import {
   Param,
   Delete,
   Patch,
+  Query,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { IsPublic } from 'src/decorators/public.decorator';
-import { Airline, Nationality } from 'generated/prisma/client';
 import { SecurityApprovalService } from './security-approval.service';
 import { ZodValidationPipe } from 'src/pipes/zod.validation.pipe';
 import {
@@ -109,7 +111,11 @@ export class SecurityApprovalController {
   @Post('airline-pricing')
   @CreateAirlinePricingSwagger()
   createAirlinePricing(
-    @Body(new ZodValidationPipe(createAirlinePricingSchema))
+    @Body(
+      new ZodValidationPipe(createAirlinePricingSchema, {
+        detailedMessage: true,
+      }),
+    )
     dto: CreateAirlinePricingDto,
   ) {
     return this.service.createAirlinePricing(dto);
@@ -118,14 +124,14 @@ export class SecurityApprovalController {
   @IsPublic(true)
   @Get('airline-pricing')
   @FindAllAirlinePricingSwagger()
-  findAllAirlinePricing() {
-    return this.service.findAllAirlinePricing();
+  findAllAirlinePricing(@Query('view') view?: string) {
+    return this.service.findAllAirlinePricing(view);
   }
 
   @IsPublic(true)
   @Get('airline-pricing/by-airline/:airline')
   @FindAirlinePricingByAirlineSwagger()
-  findAirlinePricingByAirline(@Param('airline') airline: Airline) {
+  findAirlinePricingByAirline(@Param('airline') airline: string) {
     return this.service.findAirlinePricingByAirline(airline);
   }
 
@@ -140,16 +146,21 @@ export class SecurityApprovalController {
   @UpdateAirlinePricingSwagger()
   updateAirlinePricing(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(updateAirlinePricingSchema))
+    @Body(
+      new ZodValidationPipe(updateAirlinePricingSchema, {
+        detailedMessage: true,
+      }),
+    )
     dto: UpdateAirlinePricingDto,
   ) {
     return this.service.updateAirlinePricing(id, dto);
   }
 
   @Delete('airline-pricing/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
   @DeleteAirlinePricingSwagger()
-  removeAirlinePricing(@Param('id') id: string) {
-    return this.service.removeAirlinePricing(id);
+  async removeAirlinePricing(@Param('id') id: string): Promise<void> {
+    await this.service.removeAirlinePricing(id);
   }
 
   // ─── Nationality Pricing ──────────────────────────────────────────────────
@@ -164,7 +175,11 @@ export class SecurityApprovalController {
   @Post('nationality-pricing')
   @CreateNationalityPricingSwagger()
   createNationalityPricing(
-    @Body(new ZodValidationPipe(createNationalityPricingSchema))
+    @Body(
+      new ZodValidationPipe(createNationalityPricingSchema, {
+        detailedMessage: true,
+      }),
+    )
     dto: CreateNationalityPricingDto,
   ) {
     return this.service.createNationalityPricing(dto);
@@ -173,15 +188,15 @@ export class SecurityApprovalController {
   @IsPublic(true)
   @Get('nationality-pricing')
   @FindAllNationalityPricingSwagger()
-  findAllNationalityPricing() {
-    return this.service.findAllNationalityPricing();
+  findAllNationalityPricing(@Query('view') view?: string) {
+    return this.service.findAllNationalityPricing(view);
   }
 
   @IsPublic(true)
   @Get('nationality-pricing/by-nationality/:nationality')
   @FindNationalityPricingByNationalitySwagger()
   findNationalityPricingByNationality(
-    @Param('nationality') nationality: Nationality,
+    @Param('nationality') nationality: string,
   ) {
     return this.service.findNationalityPricingByNationality(nationality);
   }
@@ -197,15 +212,20 @@ export class SecurityApprovalController {
   @UpdateNationalityPricingSwagger()
   updateNationalityPricing(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(updateNationalityPricingSchema))
+    @Body(
+      new ZodValidationPipe(updateNationalityPricingSchema, {
+        detailedMessage: true,
+      }),
+    )
     dto: UpdateNationalityPricingDto,
   ) {
     return this.service.updateNationalityPricing(id, dto);
   }
 
   @Delete('nationality-pricing/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
   @DeleteNationalityPricingSwagger()
-  removeNationalityPricing(@Param('id') id: string) {
-    return this.service.removeNationalityPricing(id);
+  async removeNationalityPricing(@Param('id') id: string): Promise<void> {
+    await this.service.removeNationalityPricing(id);
   }
 }

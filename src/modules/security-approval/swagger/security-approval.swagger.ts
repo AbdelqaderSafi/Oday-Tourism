@@ -1,7 +1,17 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiOperation, ApiBody, ApiResponse, ApiParam } from '@nestjs/swagger';
+import {
+  ApiOperation,
+  ApiBody,
+  ApiResponse,
+  ApiParam,
+  ApiQuery,
+} from '@nestjs/swagger';
 
-const translationExample = (nameAr: string, nameEn: string, withDesc = false) =>
+const translationExample = (
+  nameAr: string,
+  nameEn: string,
+  withDesc = false,
+) =>
   withDesc
     ? [
         { language: 'ar', name: nameAr, description: 'وصف بالعربي' },
@@ -24,11 +34,6 @@ const serviceTypeTranslationItem = {
     },
   },
 };
-
-const airlineEnumValues = [
-  'QATAR_AIRWAYS', 'EMIRATES', 'AEGEAN',
-  'TURKISH_AIRLINES', 'OMAN_AIR', 'OTHER',
-];
 
 // ─── Security Service Types ───────────────────────────────────────────────────
 
@@ -98,187 +103,267 @@ export const DeleteSecurityServiceTypeSwagger = () =>
     ApiResponse({ status: 404, description: 'نوع الخدمة غير موجود' }),
   );
 
+// ─── Catalog (nationalities and airlines) ─────────────────────────────────────
+
+const keySchema = (example: string) => ({
+  type: 'string',
+  pattern: '^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$',
+  maxLength: 64,
+  example,
+  description:
+    'مفتاح ثابت بصيغة UPPER_SNAKE_CASE، فريد ضمن النوع ولا يتغير بعد الإنشاء',
+});
+const nameSchema = (example: string) => ({
+  type: 'string',
+  minLength: 1,
+  maxLength: 255,
+  example,
+});
+const priceSchema = (example: string, description: string) => ({
+  type: 'string',
+  pattern: '^\\d{1,8}(\\.\\d{1,2})?$',
+  example,
+  description,
+});
+
+const airlineItem = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', example: 'air_01' },
+    airline: keySchema('CHAM_WINGS'),
+    name_ar: nameSchema('أجنحة الشام'),
+    name_en: nameSchema('Cham Wings Airlines'),
+    price: priceSchema('12.50', 'رسم إضافي بالدولار، 0 = بدون رسوم'),
+    is_deleted: { type: 'boolean', example: false },
+  },
+};
+
+const nationalityItem = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', example: 'nat_01' },
+    nationality: keySchema('JORDANIAN'),
+    name_ar: nameSchema('الأردني'),
+    name_en: nameSchema('Jordanian'),
+    price_24h: priceSchema('100.50', 'بالدولار، 0 = مدة 24 ساعة غير متاحة'),
+    price_72h: priceSchema('75.00', 'بالدولار، 0 = مدة 72 ساعة غير متاحة'),
+    is_deleted: { type: 'boolean', example: false },
+  },
+};
+
+const catalogViewQuery = () =>
+  ApiQuery({
+    name: 'view',
+    required: false,
+    enum: ['catalog'],
+    description:
+      'catalog: يرجع { data: [...] } بالأسماء والأسعار كنصوص (عند تفعيل SECURITY_APPROVAL_CATALOG_ENABLED). بدونه: المصفوفة القديمة.',
+  });
+
+const writeErrors = () =>
+  applyDecorators(
+    ApiResponse({
+      status: 400,
+      description: 'بيانات غير صالحة؛ message نص أو مصفوفة نصوص',
+    }),
+    ApiResponse({ status: 401, description: 'توكن الأدمن مفقود أو غير صالح' }),
+  );
+
 // ─── Airline Pricing ──────────────────────────────────────────────────────────
 
 export const GetAllAirlinesSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب قائمة جميع شركات الطيران المتاحة' }),
-    ApiResponse({ status: 200, description: 'قائمة شركات الطيران' }),
+    ApiOperation({ summary: 'مفاتيح شركات الطيران النشطة (للواجهات القديمة)' }),
+    ApiResponse({ status: 200, description: 'مصفوفة مفاتيح' }),
   );
 
 export const CreateAirlinePricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'إضافة تسعيرة لشركة طيران' }),
+    ApiOperation({ summary: 'إضافة شركة طيران' }),
     ApiBody({
       schema: {
         type: 'object',
-        required: ['airline', 'price'],
+        required: ['airline', 'name_ar', 'name_en', 'price'],
         properties: {
-          airline: {
-            type: 'string',
-            enum: airlineEnumValues,
-            example: 'EMIRATES',
-          },
-          price: { type: 'number', example: 100, minimum: 0 },
+          airline: keySchema('CHAM_WINGS'),
+          name_ar: nameSchema('أجنحة الشام'),
+          name_en: nameSchema('Cham Wings Airlines'),
+          price: priceSchema('12.50', 'رسم إضافي بالدولار، 0 = بدون رسوم'),
         },
       },
     }),
-    ApiResponse({ status: 201, description: 'تم إنشاء التسعيرة بنجاح' }),
-    ApiResponse({ status: 400, description: 'بيانات غير صحيحة' }),
-    ApiResponse({ status: 409, description: 'تسعيرة شركة الطيران هذه موجودة مسبقاً' }),
+    ApiResponse({
+      status: 201,
+      description: 'السجل الكامل',
+      schema: airlineItem,
+    }),
+    writeErrors(),
+    ApiResponse({
+      status: 409,
+      description: 'المفتاح مستخدم لشركة طيران نشطة',
+    }),
   );
 
 export const FindAllAirlinePricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب جميع تسعيرات شركات الطيران' }),
-    ApiResponse({ status: 200, description: 'قائمة تسعيرات شركات الطيران' }),
+    ApiOperation({ summary: 'قائمة شركات الطيران النشطة (عامة)' }),
+    catalogViewQuery(),
+    ApiResponse({
+      status: 200,
+      description: 'view=catalog: { data: Airline[] }',
+      schema: {
+        type: 'object',
+        properties: { data: { type: 'array', items: airlineItem } },
+      },
+    }),
   );
 
 export const FindOneAirlinePricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب تسعيرة شركة طيران بالـ ID' }),
-    ApiParam({ name: 'id', description: 'معرّف التسعيرة (UUID)' }),
-    ApiResponse({ status: 200, description: 'بيانات تسعيرة شركة الطيران' }),
-    ApiResponse({ status: 404, description: 'التسعيرة غير موجودة' }),
+    ApiOperation({ summary: 'جلب شركة طيران بالـ ID' }),
+    ApiParam({ name: 'id', description: 'معرّف السجل (UUID)' }),
+    ApiResponse({ status: 200, description: 'بيانات شركة الطيران' }),
+    ApiResponse({ status: 404, description: 'السجل غير موجود' }),
   );
 
 export const FindAirlinePricingByAirlineSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب تسعيرة حسب شركة الطيران' }),
-    ApiParam({
-      name: 'airline',
-      description: 'اسم شركة الطيران (مثال: EMIRATES)',
-      enum: airlineEnumValues,
-    }),
-    ApiResponse({ status: 200, description: 'بيانات تسعيرة شركة الطيران' }),
-    ApiResponse({ status: 404, description: 'لا توجد تسعيرة لشركة الطيران هذه' }),
+    ApiOperation({ summary: 'جلب شركة طيران بالمفتاح' }),
+    ApiParam({ name: 'airline', description: 'المفتاح (مثال: EMIRATES)' }),
+    ApiResponse({ status: 200, description: 'بيانات شركة الطيران' }),
+    ApiResponse({ status: 404, description: 'لا يوجد سجل بهذا المفتاح' }),
   );
 
 export const UpdateAirlinePricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'تعديل تسعيرة شركة طيران' }),
-    ApiParam({ name: 'id', description: 'معرّف التسعيرة (UUID)' }),
+    ApiOperation({ summary: 'تعديل اسم شركة الطيران أو سعرها (المفتاح ثابت)' }),
+    ApiParam({ name: 'id', description: 'معرّف السجل (UUID)' }),
     ApiBody({
       schema: {
         type: 'object',
         properties: {
-          airline: { type: 'string', enum: airlineEnumValues },
-          price: { type: 'number', example: 150, minimum: 0 },
+          name_ar: nameSchema('أجنحة الشام'),
+          name_en: nameSchema('Cham Wings'),
+          price: priceSchema('15.00', 'رسم إضافي بالدولار'),
         },
       },
     }),
-    ApiResponse({ status: 200, description: 'تم التعديل بنجاح' }),
-    ApiResponse({ status: 404, description: 'التسعيرة غير موجودة' }),
+    ApiResponse({
+      status: 200,
+      description: 'السجل الكامل',
+      schema: airlineItem,
+    }),
+    writeErrors(),
+    ApiResponse({ status: 404, description: 'السجل غير موجود' }),
   );
 
 export const DeleteAirlinePricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'حذف تسعيرة شركة طيران' }),
-    ApiParam({ name: 'id', description: 'معرّف التسعيرة (UUID)' }),
-    ApiResponse({ status: 200, description: 'تم الحذف بنجاح' }),
-    ApiResponse({ status: 404, description: 'التسعيرة غير موجودة' }),
+    ApiOperation({ summary: 'حذف شركة طيران (حذف منطقي)' }),
+    ApiParam({ name: 'id', description: 'معرّف السجل (UUID)' }),
+    ApiResponse({ status: 204, description: 'تم الحذف، بدون محتوى' }),
+    ApiResponse({ status: 401, description: 'توكن الأدمن مفقود أو غير صالح' }),
+    ApiResponse({ status: 404, description: 'السجل غير موجود' }),
   );
 
 // ─── Nationality Pricing ──────────────────────────────────────────────────────
 
 export const GetAllNationalitiesSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب قائمة جميع الجنسيات المتاحة' }),
-    ApiResponse({ status: 200, description: 'قائمة الجنسيات' }),
+    ApiOperation({ summary: 'مفاتيح الجنسيات النشطة (للواجهات القديمة)' }),
+    ApiResponse({ status: 200, description: 'مصفوفة مفاتيح' }),
   );
 
 export const CreateNationalityPricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'إضافة تسعيرة لجنسية جديدة' }),
+    ApiOperation({ summary: 'إضافة جنسية' }),
     ApiBody({
       schema: {
         type: 'object',
-        required: ['nationality', 'price_24h', 'price_72h'],
+        required: [
+          'nationality',
+          'name_ar',
+          'name_en',
+          'price_24h',
+          'price_72h',
+        ],
         properties: {
-          nationality: {
-            type: 'string',
-            enum: [
-              'PALESTINIAN', 'PALESTINIAN_SHARM_ONLY', 'PALESTINIAN_SYRIAN',
-              'SYRIAN', 'LEBANESE', 'IRAQI', 'IRAQ_DOCUMENT', 'LIBYAN',
-              'YEMENI', 'AFRICAN', 'ASIAN', 'KAZAKHSTAN', 'UZBEKISTAN',
-              'TURKMENISTAN', 'KYRGYZSTAN', 'TAJIKISTAN', 'SUDANESE',
-              'SAINT_KITTS_AND_NEVIS', 'DOMINICA',
-            ],
-            example: 'LIBYAN',
-          },
-          price_24h: { type: 'number', example: 75, minimum: 0 },
-          price_72h: { type: 'number', example: 50, minimum: 0 },
+          nationality: keySchema('JORDANIAN'),
+          name_ar: nameSchema('الأردني'),
+          name_en: nameSchema('Jordanian'),
+          price_24h: priceSchema('100.50', 'بالدولار، 0 = غير متاحة'),
+          price_72h: priceSchema('75', 'بالدولار، 0 = غير متاحة'),
         },
       },
     }),
-    ApiResponse({ status: 201, description: 'تم إنشاء التسعيرة بنجاح' }),
-    ApiResponse({ status: 400, description: 'بيانات غير صحيحة' }),
-    ApiResponse({ status: 409, description: 'تسعيرة هذه الجنسية موجودة مسبقاً' }),
+    ApiResponse({
+      status: 201,
+      description: 'السجل الكامل',
+      schema: nationalityItem,
+    }),
+    writeErrors(),
+    ApiResponse({ status: 409, description: 'المفتاح مستخدم لجنسية نشطة' }),
   );
 
 export const FindAllNationalityPricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب جميع تسعيرات الجنسيات' }),
-    ApiResponse({ status: 200, description: 'قائمة تسعيرات الجنسيات' }),
+    ApiOperation({ summary: 'قائمة الجنسيات النشطة (عامة)' }),
+    catalogViewQuery(),
+    ApiResponse({
+      status: 200,
+      description: 'view=catalog: { data: Nationality[] }',
+      schema: {
+        type: 'object',
+        properties: { data: { type: 'array', items: nationalityItem } },
+      },
+    }),
   );
 
 export const FindOneNationalityPricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب تسعيرة جنسية بالـ ID' }),
-    ApiParam({ name: 'id', description: 'معرّف التسعيرة (UUID)' }),
-    ApiResponse({ status: 200, description: 'بيانات تسعيرة الجنسية' }),
-    ApiResponse({ status: 404, description: 'التسعيرة غير موجودة' }),
+    ApiOperation({ summary: 'جلب جنسية بالـ ID' }),
+    ApiParam({ name: 'id', description: 'معرّف السجل (UUID)' }),
+    ApiResponse({ status: 200, description: 'بيانات الجنسية' }),
+    ApiResponse({ status: 404, description: 'السجل غير موجود' }),
   );
 
 export const FindNationalityPricingByNationalitySwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'جلب تسعيرة حسب الجنسية' }),
-    ApiParam({
-      name: 'nationality',
-      description: 'اسم الجنسية (مثال: LIBYAN)',
-      enum: [
-        'PALESTINIAN', 'PALESTINIAN_SHARM_ONLY', 'PALESTINIAN_SYRIAN',
-        'SYRIAN', 'LEBANESE', 'IRAQI', 'IRAQ_DOCUMENT', 'LIBYAN',
-        'YEMENI', 'AFRICAN', 'ASIAN', 'KAZAKHSTAN', 'UZBEKISTAN',
-        'TURKMENISTAN', 'KYRGYZSTAN', 'TAJIKISTAN', 'SUDANESE',
-        'SAINT_KITTS_AND_NEVIS', 'DOMINICA',
-      ],
-    }),
-    ApiResponse({ status: 200, description: 'بيانات تسعيرة الجنسية' }),
-    ApiResponse({ status: 404, description: 'لا توجد تسعيرة لهذه الجنسية' }),
+    ApiOperation({ summary: 'جلب جنسية بالمفتاح' }),
+    ApiParam({ name: 'nationality', description: 'المفتاح (مثال: LIBYAN)' }),
+    ApiResponse({ status: 200, description: 'بيانات الجنسية' }),
+    ApiResponse({ status: 404, description: 'لا يوجد سجل بهذا المفتاح' }),
   );
 
 export const UpdateNationalityPricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'تعديل تسعيرة جنسية' }),
-    ApiParam({ name: 'id', description: 'معرّف التسعيرة (UUID)' }),
+    ApiOperation({ summary: 'تعديل اسم الجنسية أو أسعارها (المفتاح ثابت)' }),
+    ApiParam({ name: 'id', description: 'معرّف السجل (UUID)' }),
     ApiBody({
       schema: {
         type: 'object',
         properties: {
-          nationality: {
-            type: 'string',
-            enum: [
-              'PALESTINIAN', 'PALESTINIAN_SHARM_ONLY', 'PALESTINIAN_SYRIAN',
-              'SYRIAN', 'LEBANESE', 'IRAQI', 'IRAQ_DOCUMENT', 'LIBYAN',
-              'YEMENI', 'AFRICAN', 'ASIAN', 'KAZAKHSTAN', 'UZBEKISTAN',
-              'TURKMENISTAN', 'KYRGYZSTAN', 'TAJIKISTAN', 'SUDANESE',
-              'SAINT_KITTS_AND_NEVIS', 'DOMINICA',
-            ],
-          },
-          price_24h: { type: 'number', example: 75, minimum: 0 },
-          price_72h: { type: 'number', example: 50, minimum: 0 },
+          name_ar: nameSchema('الأردني'),
+          name_en: nameSchema('Jordanian'),
+          price_24h: priceSchema('110', 'بالدولار'),
+          price_72h: priceSchema('80', 'بالدولار'),
         },
       },
     }),
-    ApiResponse({ status: 200, description: 'تم التعديل بنجاح' }),
-    ApiResponse({ status: 404, description: 'التسعيرة غير موجودة' }),
+    ApiResponse({
+      status: 200,
+      description: 'السجل الكامل',
+      schema: nationalityItem,
+    }),
+    writeErrors(),
+    ApiResponse({ status: 404, description: 'السجل غير موجود' }),
   );
 
 export const DeleteNationalityPricingSwagger = () =>
   applyDecorators(
-    ApiOperation({ summary: 'حذف تسعيرة جنسية' }),
-    ApiParam({ name: 'id', description: 'معرّف التسعيرة (UUID)' }),
-    ApiResponse({ status: 200, description: 'تم الحذف بنجاح' }),
-    ApiResponse({ status: 404, description: 'التسعيرة غير موجودة' }),
+    ApiOperation({ summary: 'حذف جنسية (حذف منطقي)' }),
+    ApiParam({ name: 'id', description: 'معرّف السجل (UUID)' }),
+    ApiResponse({ status: 204, description: 'تم الحذف، بدون محتوى' }),
+    ApiResponse({ status: 401, description: 'توكن الأدمن مفقود أو غير صالح' }),
+    ApiResponse({ status: 404, description: 'السجل غير موجود' }),
   );
