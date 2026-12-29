@@ -264,6 +264,22 @@ The `{ data }` envelope is returned only when `SECURITY_APPROVAL_CATALOG_ENABLED
 
 **Rollout.** `prisma migrate deploy` converts the keys to strings, fills the names, and creates every missing airline at price `0`. Nationalities without a saved record are not created, because their default prices live in the frontend's `lib/airport-config.ts`: copy them into `src/modules/security-approval/catalog/default-catalog.ts`, run `npm run seed:security-approval` (dry run), then `npm run seed:security-approval -- --apply`. The script never changes a saved price and never revives a deleted record. Then set `SECURITY_APPROVAL_CATALOG_ENABLED=true`.
 
+#### Requests and payment (Kashier)
+
+| Method | Endpoint | Access | Success |
+|---|---|---|---|
+| `POST` | `/security-approval/requests` | Public, 10 per minute per visitor | `201`, or `200` for a repeated attempt: `{ "sessionUrl" }` |
+| `GET` | `/security-approval/payments/:trackingToken` | Public | `200` `{ "status": "pending" \| "paid" \| "failed" \| "expired" }` |
+| `POST` | `/security-approval/payments/webhook` | Kashier, signed | `200` empty body |
+| `GET` | `/security-approval/admin/requests?page=1&limit=20` | Admin | `200` `{ "data": [...], "total" }`, newest first |
+| `GET` | `/security-approval/admin/requests/:id/passport` | Admin | File bytes; `?document=2` for the second file |
+
+- **Create:** `multipart/form-data` with an `Idempotency-Key` header, `passport` and an optional `passport_extra` (JPEG, PNG or PDF by content, up to 10 MiB each). The total is the nationality price for the chosen time plus the airline fee. Error codes: `409 PRICE_CHANGED`, `409 IDEMPOTENCY_KEY_REUSED` (same key, different data), `409 REQUEST_IN_PROGRESS`, `422 OPTION_UNAVAILABLE`, `415 UNSUPPORTED_FILE`, `502 PAYMENT_UNAVAILABLE` (safe to retry with the same key), and `503` while Kashier or the bucket is not configured.
+- **Session:** one-time, direct capture, open for 60 minutes and 3 declined payments. Kashier receives our references only, never the customer's details. The webhook address is sent with each session, so none has to be registered in the dashboard.
+- **Paid:** set only after Kashier's own API returns an order record with the right merchant, reference (unique per session), amount, currency and capture. The webhook, status polling (at most every 5 seconds per request) and a sweep every 5 minutes all trigger that same check, so a lost webhook or a customer who never returns is still resolved. A late confirmation also turns `failed` or `expired` into `paid`.
+- **Passports:** stored in a private bucket and served only through the admin endpoint. They are kept until `APPROVAL_RETENTION_PAID_DAYS` / `APPROVAL_RETENTION_UNPAID_DAYS` are set; the request itself is never deleted.
+- **Secret key:** needs `Payment sessions: Read, Write` and `Transactions: Read`, with the server's outbound IPv4 addresses in its allow-list.
+
 ---
 
 ### Comments
@@ -314,6 +330,7 @@ Gallery       ──── Asset
 SecurityServiceType ──── SecurityServiceTypeTranslation
 AirlinePricing
 NationalityPricing
+SecurityApprovalRequest  (customer details, amount and payment status)
 
 Comments
 Questions ──── QuestionsTranslations
@@ -363,6 +380,7 @@ cp .env.example .env
 | `IMAGEKIT_SECRET_KEY` | Yes | ImageKit private API key |
 | `PORT` | No | HTTP server port (default: `3000`) |
 | `SECURITY_APPROVAL_CATALOG_ENABLED` | No | `true` returns the `{ data }` catalog for `?view=catalog` (see Security Approval) |
+| `KASHIER_*`, `PUBLIC_API_URL`, `FRONTEND_URL`, `APPROVAL_*` | For payments | Kashier keys, public addresses, passport bucket and retention (see `.env.example`) |
 | `NODE_ENV` | No | `development` or `production` |
 | `ADMIN_EMAIL` | Yes (seed) | Default admin email for bootstrap |
 | `ADMIN_PASSWORD` | Yes (seed) | Default admin password for bootstrap |

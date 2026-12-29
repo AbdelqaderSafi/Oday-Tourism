@@ -10,6 +10,19 @@ export type EnvVariables = {
   JWT_SECRET: string;
   ADMIN_EMAIL: string;
   ADMIN_PASSWORD: string;
+  KASHIER_MODE?: 'test' | 'live';
+  KASHIER_MERCHANT_ID?: string;
+  KASHIER_API_KEY?: string;
+  KASHIER_SECRET_KEY?: string;
+  PUBLIC_API_URL?: string;
+  FRONTEND_URL?: string;
+  APPROVAL_BUCKET_NAME?: string;
+  APPROVAL_BUCKET_ENDPOINT?: string;
+  APPROVAL_BUCKET_REGION?: string;
+  APPROVAL_BUCKET_ACCESS_KEY_ID?: string;
+  APPROVAL_BUCKET_SECRET_ACCESS_KEY?: string;
+  APPROVAL_RETENTION_PAID_DAYS?: string;
+  APPROVAL_RETENTION_UNPAID_DAYS?: string;
 };
 
 declare global {

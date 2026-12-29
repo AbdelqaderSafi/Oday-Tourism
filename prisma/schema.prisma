@@ -382,6 +382,62 @@ model AirlinePricing {
   @@map("airline_pricing")
 }
 
+// A customer's paid request. Names and the amount are copied at creation, so later catalog edits do not change it.
+model SecurityApprovalRequest {
+  id                   String                @id @default(uuid()) @db.VarChar(36)
+  // SHA-256 of the Idempotency-Key header, and of the submitted fields and files.
+  idempotency_hash     String                @unique @db.Char(64)
+  payload_hash         String                @db.Char(64)
+  tracking_token       String                @unique @db.VarChar(128)
+  full_name            String                @db.VarChar(255)
+  whatsapp             String                @db.VarChar(32)
+  email                String?               @db.VarChar(255)
+  nationality          String                @db.VarChar(64)
+  nationality_label    String                @db.VarChar(255)
+  service_type         String                @db.VarChar(8)
+  departure_country    String                @db.VarChar(100)
+  departure_airport    String                @db.VarChar(100)
+  travel_date          DateTime?             @db.Date
+  airline              String                @db.VarChar(64)
+  airline_label        String                @db.VarChar(255)
+  // null means the customer has no ticket yet
+  flight_ticket_number String?               @db.VarChar(64)
+  notes                String?               @db.Text
+  language             LanguageEnum
+  policies_agreed_at   DateTime
+  amount               Decimal               @db.Decimal(10, 2)
+  currency             String                @db.Char(3)
+  // Object keys in the private bucket; null once the file is deleted.
+  passport_key         String?               @db.VarChar(255)
+  passport_type        String?               @db.VarChar(32)
+  passport_extra_key   String?               @db.VarChar(255)
+  passport_extra_type  String?               @db.VarChar(32)
+  payment_status       ApprovalPaymentStatus @default(pending)
+  paid_at              DateTime?
+  transaction_id       String?               @db.VarChar(100)
+  // Our reference at Kashier; a new one is issued for each attempt to create a session.
+  kashier_order        String?               @unique @db.VarChar(64)
+  session_attempts     Int                   @default(0) @db.UnsignedInt
+  session_locked_until DateTime?
+  session_id           String?               @db.VarChar(100)
+  session_url          String?               @db.Text
+  session_expires_at   DateTime
+  last_checked_at      DateTime?
+  created_at           DateTime              @default(now())
+  updated_at           DateTime              @updatedAt
+
+  @@index([created_at, id])
+  @@index([payment_status, last_checked_at])
+  @@map("security_approval_requests")
+}
+
+enum ApprovalPaymentStatus {
+  pending
+  paid
+  failed
+  expired
+}
+
 model Asset {
   id                  String              @id @default(uuid()) @db.VarChar(36)
   storageProviderName StorageProviderName @default(IMAGE_KIT) @map("storage_provider_name")
