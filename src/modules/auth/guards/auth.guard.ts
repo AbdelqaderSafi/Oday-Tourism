@@ -45,8 +45,9 @@ export class AuthGuard implements CanActivate {
       const payload = this.jwtService.verify<Token_Payload>(jwt);
 
       // get user from db
-      const user = await this.prismaService.admin.findUniqueOrThrow({
-        where: { id: payload.sub },
+      // a deleted admin loses access at once, even with an unexpired token
+      const user = await this.prismaService.admin.findFirstOrThrow({
+        where: { id: payload.sub, is_deleted: false },
       });
 
       // attach user to request
