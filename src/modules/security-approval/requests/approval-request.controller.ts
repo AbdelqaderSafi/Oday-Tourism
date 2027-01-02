@@ -88,14 +88,14 @@ export class ApprovalRequestController {
     @UploadedFiles() files: UploadedPassports,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { sessionUrl, replayed } = await this.requests.create(
+    const { replayed, ...session } = await this.requests.create(
       parseIdempotencyKey(idempotencyKey),
       dto,
       checkPassports(files),
     );
     res.setHeader('Cache-Control', 'no-store');
     if (replayed) res.status(HttpStatus.OK);
-    return { sessionUrl };
+    return session;
   }
 
   @IsPublic(true)

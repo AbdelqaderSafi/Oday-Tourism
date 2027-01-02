@@ -268,7 +268,7 @@ The `{ data }` envelope is returned only when `SECURITY_APPROVAL_CATALOG_ENABLED
 
 | Method | Endpoint | Access | Success |
 |---|---|---|---|
-| `POST` | `/security-approval/requests` | Public, 10 per minute per visitor | `201`, or `200` for a repeated attempt: `{ "sessionUrl" }` |
+| `POST` | `/security-approval/requests` | Public, 10 per minute per visitor | `201`, or `200` for a repeated attempt: `{ "sessionUrl", "trackingToken" }` |
 | `GET` | `/security-approval/payments/:trackingToken` | Public | `200` `{ "status": "pending" \| "paid" \| "failed" \| "expired" }` |
 | `POST` | `/security-approval/payments/webhook` | Kashier, signed | `200` empty body |
 | `GET` | `/security-approval/admin/requests?page=1&limit=20` | Admin | `200` `{ "data": [...], "total" }`, newest first |
