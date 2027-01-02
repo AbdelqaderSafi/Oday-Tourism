@@ -86,6 +86,10 @@ export const CreateApprovalRequestSwagger = () =>
           sessionUrl: text(
             'https://payments.kashier.io/sessions/ID#kcs_test_X',
           ),
+          trackingToken: text(
+            'a1b2c3…',
+            'رمز المتابعة المستخدم في GET /security-approval/payments/:trackingToken',
+          ),
         },
       },
     }),

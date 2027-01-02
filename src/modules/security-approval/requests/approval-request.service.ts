@@ -33,7 +33,11 @@ const TRACKING_TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const sha256 = (value: string | Buffer) =>
   createHash('sha256').update(value).digest('hex');
 
-export type SessionResult = { sessionUrl: string; replayed: boolean };
+export type SessionResult = {
+  sessionUrl: string;
+  trackingToken: string;
+  replayed: boolean;
+};
 
 function hashPayload(dto: CreateApprovalRequestDto, files: PassportFiles) {
   return sha256(
@@ -148,7 +152,11 @@ export class ApprovalRequestService {
       }
       throw error;
     }
-    return { sessionUrl: await this.openSession(record), replayed: false };
+    return {
+      sessionUrl: await this.openSession(record),
+      trackingToken: record.tracking_token,
+      replayed: false,
+    };
   }
 
   private findByKey(idempotency_hash: string) {
@@ -169,6 +177,7 @@ export class ApprovalRequestService {
     }
     return {
       sessionUrl: record.session_url ?? (await this.openSession(record)),
+      trackingToken: record.tracking_token,
       replayed: true,
     };
   }
